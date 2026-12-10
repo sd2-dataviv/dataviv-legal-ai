@@ -6,6 +6,10 @@ import { Workspace } from "./components/Workspace";
 import { Inspector, type Selection } from "./components/Inspector";
 import { RequestLog } from "./components/RequestLog";
 import { DraftingStudio } from "./components/DraftingStudio";
+import { ContractsBoard } from "./components/ContractsBoard";
+import { contractsApi } from "./contracts-api";
+
+type View = "matters" | "dates" | "studio";
 
 function stored(key: string): string | null {
   try {
@@ -31,7 +35,11 @@ export function App() {
   const [selection, setSelection] = useState<Selection>(null);
   const [docsRev, setDocsRev] = useState(0);
   const [mattersRev, setMattersRev] = useState(0);
-  const [view, setView] = useState<"matters" | "studio">(stored("dv.view") === "studio" ? "studio" : "matters");
+  const [view, setView] = useState<View>(() => {
+    const v = stored("dv.view");
+    return v === "studio" || v === "dates" ? v : "matters";
+  });
+  const [datesRev, setDatesRev] = useState(0);
 
   const list = identities.data ?? [];
   const current: Identity | null =
@@ -62,6 +70,11 @@ export function App() {
   }, []);
   useInterval(ping, 15000, true);
 
+  // Deadlines that need someone now, shown wherever you are in the console
+  const due = useLoad(current ? () => contractsApi.summary(null) : null, [current?.user_id, view, datesRev]);
+  useInterval(due.reload, 60000, !!current);
+  const urgent = (due.data?.overdue ?? 0) + (due.data?.next_7 ?? 0);
+
   const firms = [...new Set(list.map((i) => i.firm_name))];
 
   return (
@@ -75,6 +88,20 @@ export function App() {
         <nav className="view-switch" aria-label="Area">
           <button className={view === "matters" ? "is-on" : ""} onClick={() => setView("matters")}>
             Matters
+          </button>
+          <button
+            className={view === "dates" ? "is-on" : ""}
+            onClick={() => {
+              setView("dates");
+              setSelection(null);
+            }}
+          >
+            Contracts &amp; deadlines
+            {urgent > 0 && (
+              <span className="view-badge" title="Overdue or due in the next 7 days">
+                {urgent}
+              </span>
+            )}
           </button>
           <button className={view === "studio" ? "is-on" : ""} onClick={() => setView("studio")}>
             Drafting studio
@@ -137,6 +164,21 @@ export function App() {
         </div>
       ) : view === "studio" ? (
         <DraftingStudio who={current} key={current.user_id} />
+      ) : view === "dates" ? (
+        <div className="dates-shell" key={current.user_id}>
+          <main className="work">
+            <div className="work-head ct-page-head">
+              <h1 className="work-title">Contracts &amp; deadlines</h1>
+              <p className="work-meta">Every matter {current.name} can open</p>
+            </div>
+            <div className="work-body">
+              <ContractsBoard matterId={null} onInspect={setSelection} onChanged={() => setDatesRev((r) => r + 1)} />
+            </div>
+          </main>
+          {selection && (
+            <Inspector selection={selection} onInspect={setSelection} onDeleted={() => setSelection(null)} docsRev={docsRev} />
+          )}
+        </div>
       ) : (
         <div className={`shell ${selection ? "" : "shell-wide"}`} key={current.user_id}>
           <MatterRail
@@ -156,6 +198,7 @@ export function App() {
             who={current}
             docsRev={docsRev}
             onDocsChanged={() => setDocsRev((r) => r + 1)}
+            onDatesChanged={() => setDatesRev((r) => r + 1)}
             onInspect={setSelection}
             onClearMatter={() => setMatterId(null)}
             selection={selection}

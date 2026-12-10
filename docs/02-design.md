@@ -171,6 +171,7 @@ Delivery steps for this build:
 | 3 | Vault review tables + eval harness | VLT-09, NFR-03 |
 | 4 | Workflows: spec engine, durable runs (ADR-017), approvals, playbooks, 3 built-ins | WFL-01..05, 07 |
 | 5 | Agents: tool registry, runtime loop, budgets, approvals, memory, subagents (ADR-018) | AGT-01..07 |
+| 7 | Contracts and deadlines: register, dates read from documents and confirmed by a person, firm-wide list, calendar and Excel export (ADR-022) | CTR-01..08 |
 
 ## 9. Architecture decision records
 

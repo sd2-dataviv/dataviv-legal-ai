@@ -31,6 +31,17 @@ async def accessible_matter_ids(db: AsyncSession, principal: Principal) -> set[u
     return set(rows.all())
 
 
+async def matter_roles(db: AsyncSession, principal: Principal) -> dict[uuid.UUID, str]:
+    """The accessible matters with the principal's role on each, for lists that span matters."""
+    allowed = await accessible_matter_ids(db, principal)
+    rows = await db.execute(
+        select(MatterMember.matter_id, MatterMember.matter_role).where(
+            MatterMember.user_id == principal.user_id
+        )
+    )
+    return {r[0]: r[1] for r in rows.all() if r[0] in allowed}
+
+
 async def matter_role(db: AsyncSession, principal: Principal, matter_id: uuid.UUID) -> str | None:
     """The principal's role on a matter, or None if not a member or walled."""
     return await user_matter_role(db, principal.user_id, matter_id)

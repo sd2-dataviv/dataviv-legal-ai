@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     review_context_chars: int = 7000
     review_docs_per_slice: int = 5
 
+    # Contracts and deadlines (Step 7). Passages with dates ahead are read in groups of review_context_chars.
+    deadline_max_calls: int = 12  # per document; anything beyond is reported, never skipped silently
+    contract_expiring_days: int = 90  # a contract this close to its end counts as "expiring"
+
     cors_origins: list[str] = ["http://localhost:3000"]
 
     # Vault (Step 1). Originals are stored content-addressed under storage_dir (ADR-010).

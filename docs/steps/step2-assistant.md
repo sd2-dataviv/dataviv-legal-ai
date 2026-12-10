@@ -9,7 +9,7 @@
 | Threads per matter; members of the matter see its threads (inherit matter permissions, walls apply) | Private threads → when firms ask for them |
 | Ask, Summarise, Draft (legal notice, reply to notice, client email, internal memo) | Firm knowledge, Indian case law, statutes as sources → need the legal index (Phase 2 data) |
 | Sources: the whole matter's Vault or chosen documents | Semantic retrieval → Step 1c (Qdrant + bge-m3) |
-| Answers streamed token by token (Server-Sent Events) | Structured questions answered from the database (AST-07) → with the deadlines module |
+| Answers streamed token by token (Server-Sent Events) | Structured questions answered from the database (AST-07) → not yet; the deadlines to answer from exist since [Step 7](step7-contracts-deadlines.md) |
 | Every factual sentence cited `[S1]`; citations open the exact passage | Case/statute citation resolution (AST-05) → needs the legal index |
 | Sentence-level verifier: supported / partly / not supported / uncited | |
 | Model gateway with per-firm model policy ("Auto" or a permitted model); Groq `openai/gpt-oss-120b` | Further providers (Azure OpenAI India, self-hosted vLLM) → same `Backend` protocol |

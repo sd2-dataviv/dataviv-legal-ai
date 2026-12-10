@@ -11,15 +11,17 @@ import { DraftsTab } from "./DraftsTab";
 import { ReviewTab } from "./ReviewTab";
 import { WorkflowsTab } from "./WorkflowsTab";
 import { AgentsTab } from "./AgentsTab";
+import { ContractsBoard } from "./ContractsBoard";
 import { Empty, ErrorNote } from "./ui";
 
-type Tab = "assistant" | "drafts" | "review" | "workflows" | "agents" | "documents" | "upload" | "people" | "search";
+type Tab = "assistant" | "drafts" | "review" | "dates" | "workflows" | "agents" | "documents" | "upload" | "people" | "search";
 
 export function Workspace(props: {
   matterId: string | null;
   who: Identity;
   docsRev: number;
   onDocsChanged: () => void;
+  onDatesChanged: () => void;
   onInspect: (s: Selection) => void;
   onClearMatter: () => void;
   selection: Selection;
@@ -40,6 +42,7 @@ export function Workspace(props: {
     { id: "assistant", name: "Assistant" },
     { id: "drafts", name: toApprove ? `Drafts · ${toApprove} to approve` : "Drafts" },
     { id: "review", name: "Review tables" },
+    { id: "dates", name: "Contracts & dates" },
     { id: "workflows", name: stepsToApprove ? `Workflows · ${stepsToApprove} to approve` : "Workflows" },
     { id: "agents", name: actionsToApprove ? `Agents · ${actionsToApprove} to approve` : "Agents" },
     { id: "documents", name: "Documents" },
@@ -115,6 +118,9 @@ export function Workspace(props: {
         )}
         {active === "review" && hasMatter && (
           <ReviewTab key={props.matterId} matterId={props.matterId!} onInspect={props.onInspect} />
+        )}
+        {active === "dates" && hasMatter && (
+          <ContractsBoard key={props.matterId} matterId={props.matterId!} onInspect={props.onInspect} onChanged={props.onDatesChanged} />
         )}
         {active === "workflows" && hasMatter && (
           <WorkflowsTab

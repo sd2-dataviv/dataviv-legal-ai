@@ -121,6 +121,19 @@ Priority: **M** = must (MVP), **S** = should, **C** = could.
 | AGT-07 | Full trace of every step visible to the user and stored in audit | M |
 | AGT-08 | Agent Builder: users compose agents from tools and instructions and share within firm | C (Phase 3) |
 
+### 3.6 Contracts and deadlines (CTR) — added 10 December 2026 at the product owner's request
+
+| ID | Requirement | Pri |
+|---|---|---|
+| CTR-01 | Contract register: each agreement in a matter has its parties, start, end, term, renewal, notice period and value, with a status (active, ending soon, expired, renewed? check, terminated, no end date) | M |
+| CTR-02 | The terms are read from the agreement on request, each with its quote and page; anything not stated word for word is flagged; nothing counts as checked until a person confirms it | M |
+| CTR-03 | The end date and the last day to give notice are deadlines that follow the contract: correcting, renewing or terminating it moves or closes them | M |
+| CTR-04 | Dates in any document (payments, obligations, hearings, filings, replies, limitation) are proposed as deadlines with their quote and page; documents not fully read are reported | M |
+| CTR-05 | People add, correct, assign, complete and dismiss deadlines; a later reading never overwrites what a person entered or confirmed, and shows where it disagrees | M |
+| CTR-06 | One list per matter and one across every matter the user can open, earliest first, with overdue, next 7 and next 30 days, to check and assigned to me | M |
+| CTR-07 | Export open deadlines as a calendar file with reminders, and the register as Excel | S |
+| CTR-08 | Contracts and deadlines inherit matter permissions (walls, other firms → 404; viewers read only); every change, reading and export is audited | M |
+
 ## 4. Non-functional requirements
 
 | ID | Area | Requirement |

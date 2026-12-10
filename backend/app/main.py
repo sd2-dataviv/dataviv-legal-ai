@@ -21,6 +21,7 @@ from app.core.errors import install_error_handlers
 from app.db.session import dispose_engine
 from app.modules.agents.router import router as agents_router
 from app.modules.assistant.router import router as assistant_router
+from app.modules.contracts.router import router as contracts_router
 from app.modules.drafts.router import router as drafts_router
 from app.modules.esign.router import router as esign_router
 from app.modules.matters.router import router as matters_router
@@ -101,6 +102,7 @@ def create_app() -> FastAPI:
     app.include_router(drafts_router)
     app.include_router(esign_router)
     app.include_router(review_router)
+    app.include_router(contracts_router)
     app.include_router(workflows_router)
     app.include_router(agents_router)
     app.include_router(studio_router)  # drafting studio add-on

@@ -34,7 +34,8 @@ _NO_ANSWER = re.compile(
     r".{0,60}\b(mention|contain|state|specify|say|cover|find|found|address|include|provide|disclose)",
     re.I,
 )
-_NUMBER = re.compile(r"(?<![\w/])(?:\d[\d,]*(?:\.\d+)?)(?![\w/])")
+# Possessive (*+, ?+): a number is read whole or not at all. "/-" closes an Indian amount: Rs. 85,000/-
+_NUMBER = re.compile(r"(?<![\w/])(?:\d[\d,]*+(?:\.\d+)?+)(?!\w|/(?!-))")
 _WORD = re.compile(r"[a-z\u0900-\u097f][a-z\u0900-\u097f'\-]+", re.I)
 
 

@@ -1,0 +1,817 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api, errorText, label } from "../api";
+import {
+  contractsApi,
+  day,
+  inDays,
+  type Contract,
+  type ContractFields,
+  type ContractState,
+  type Deadline,
+  type DeadlineFilter,
+  type DeadlineInput,
+  type DeadlineKind,
+  type Evidence,
+  type Renewal,
+} from "../contracts-api";
+import { useInterval, useLoad } from "../hooks";
+import type { Selection } from "./Inspector";
+import { Empty, ErrorNote } from "./ui";
+import "./contracts.css";
+
+const STATE: Record<ContractState, string> = {
+  active: "Active",
+  expiring: "Ending soon",
+  expired: "Expired",
+  check_renewal: "Renewed? Check",
+  terminated: "Terminated",
+  no_end_date: "No end date",
+};
+const KIND: Record<DeadlineKind, string> = {
+  expiry: "Contract ends",
+  renewal_notice: "Notice",
+  payment: "Payment",
+  obligation: "Obligation",
+  hearing: "Hearing",
+  filing: "Filing",
+  reply: "Reply",
+  limitation: "Limitation",
+  other: "Other",
+};
+const PERSON_KINDS: DeadlineKind[] = ["payment", "obligation", "hearing", "filing", "reply", "limitation", "other"];
+
+type View = "open" | "overdue" | "7" | "30" | "check" | "mine" | "closed";
+const FILTER: Record<View, DeadlineFilter> = {
+  open: {},
+  overdue: { overdue: true },
+  "7": { within_days: 7 },
+  "30": { within_days: 30 },
+  check: { to_check: true },
+  mine: { mine: true },
+  closed: { status: "all" },
+};
+
+/** Contracts and deadlines of one matter, or (matterId null) of every matter the person can open. */
+export function ContractsBoard(props: {
+  matterId: string | null;
+  onInspect: (s: Selection) => void;
+  onChanged?: () => void;
+}) {
+  const { matterId, onInspect } = props;
+  const [pane, setPane] = useState<"deadlines" | "contracts">("deadlines");
+  const [view, setView] = useState<View>("open");
+  const [open, setOpen] = useState<string | null>(null); // a contract id, or "new"
+  const [rev, setRev] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  const sum = useLoad(() => contractsApi.summary(matterId), [matterId, rev]);
+  const changed = () => {
+    setRev((r) => r + 1);
+    props.onChanged?.();
+  };
+  const show = (v: View) => {
+    setPane("deadlines");
+    setView(v);
+  };
+  const s = sum.data;
+
+  if (open) {
+    return (
+      <ContractEditor
+        key={open}
+        id={open === "new" ? null : open}
+        matterId={matterId}
+        onInspect={onInspect}
+        onBack={() => setOpen(null)}
+        onOpen={setOpen}
+        onChanged={changed}
+      />
+    );
+  }
+
+  return (
+    <section>
+      {s && (
+        <div className="ct-tiles">
+          <Tile n={s.overdue} name="Overdue" tone={s.overdue ? "red" : ""} on={pane === "deadlines" && view === "overdue"} onClick={() => show("overdue")} />
+          <Tile n={s.next_7} name="Next 7 days" tone={s.next_7 ? "amber" : ""} on={pane === "deadlines" && view === "7"} onClick={() => show("7")} />
+          <Tile n={s.next_30} name="Next 30 days" on={pane === "deadlines" && view === "30"} onClick={() => show("30")} />
+          <Tile n={s.to_check} name="To check" tone={s.to_check ? "blue" : ""} on={pane === "deadlines" && view === "check"} onClick={() => show("check")} />
+          <Tile n={s.contracts_expiring} name={`of ${s.contracts} contracts end soon`} on={pane === "contracts"} onClick={() => setPane("contracts")} />
+        </div>
+      )}
+      {sum.error && <ErrorNote>{sum.error}</ErrorNote>}
+      {matterId && <ScanBar matterId={matterId} rev={rev} onDone={changed} onInspect={onInspect} />}
+
+      <div className="toolbar">
+        <div className="seg" role="group" aria-label="Show">
+          <button className={pane === "deadlines" ? "is-on" : ""} onClick={() => setPane("deadlines")}>
+            Deadlines
+          </button>
+          <button className={pane === "contracts" ? "is-on" : ""} onClick={() => setPane("contracts")}>
+            Contracts
+          </button>
+        </div>
+        {pane === "deadlines" && (
+          <label className="field field-inline">
+            <span>Show</span>
+            <select value={view} onChange={(e) => setView(e.target.value as View)}>
+              <option value="open">All open</option>
+              <option value="overdue">Overdue</option>
+              <option value="7">Next 7 days and overdue</option>
+              <option value="30">Next 30 days and overdue</option>
+              <option value="check">To check</option>
+              <option value="mine">Assigned to me</option>
+              <option value="closed">Everything, with done and dismissed</option>
+            </select>
+          </label>
+        )}
+        <span className="toolbar-gap" />
+        <button
+          className="btn btn-quiet"
+          title="Open deadlines with reminders, for Outlook, Google Calendar or a phone"
+          onClick={() => contractsApi.exportCalendar(matterId).catch((e) => setErr(errorText(e)))}
+        >
+          Calendar file
+        </button>
+        <button className="btn btn-quiet" onClick={() => contractsApi.exportRegister(matterId).catch((e) => setErr(errorText(e)))}>
+          Excel
+        </button>
+      </div>
+      {err && <ErrorNote>{err}</ErrorNote>}
+
+      {pane === "deadlines" ? (
+        <Deadlines matterId={matterId} view={view} rev={rev} onChanged={changed} onInspect={onInspect} onOpenContract={setOpen} />
+      ) : (
+        <Contracts matterId={matterId} rev={rev} onOpen={setOpen} />
+      )}
+    </section>
+  );
+}
+
+function Tile(props: { n: number; name: string; tone?: string; on: boolean; onClick: () => void }) {
+  return (
+    <button className={`ct-tile ${props.tone ? `ct-${props.tone}` : ""} ${props.on ? "is-on" : ""}`} aria-pressed={props.on} onClick={props.onClick}>
+      <strong>{props.n}</strong>
+      <span>{props.name}</span>
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------- reading documents
+
+function ScanBar(props: { matterId: string; rev: number; onDone: () => void; onInspect: (s: Selection) => void }) {
+  const scan = useLoad(() => contractsApi.scan(props.matterId), [props.matterId, props.rev]);
+  const [err, setErr] = useState<string | null>(null);
+  const d = scan.data;
+  const busy = d?.job?.status === "queued" || d?.job?.status === "running";
+  useInterval(scan.reload, 2000, busy);
+  const wasBusy = useRef(false);
+  const { onDone } = props;
+  useEffect(() => {
+    if (wasBusy.current && !busy) onDone(); // a reading just finished: refresh the lists
+    wasBusy.current = busy;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
+
+  async function start() {
+    setErr(null);
+    try {
+      await contractsApi.startScan(props.matterId);
+      scan.reload();
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  }
+
+  if (!d) return scan.error ? <ErrorNote>{scan.error}</ErrorNote> : null;
+  return (
+    <div className="ct-scan">
+      {busy ? (
+        <>
+          <p>
+            Reading documents for dates: {d.job!.done} of {d.job!.total}. <span className="muted">{d.job!.current_step}</span>
+          </p>
+          <div className="bar" role="progressbar" aria-valuenow={d.job!.progress} aria-valuemin={0} aria-valuemax={100}>
+            <div className="bar-fill" style={{ width: `${d.job!.progress}%` }} />
+          </div>
+        </>
+      ) : d.unread > 0 ? (
+        <div className="row">
+          <span>
+            <strong>{d.unread}</strong> {d.unread === 1 ? "document has" : "documents have"} not been read for dates.
+          </span>
+          {d.can_edit && (
+            <button className="btn btn-primary btn-small" onClick={start}>
+              Find contracts and dates
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="muted">{d.read ? `Every document in this matter has been read for dates${d.problems.length ? ", except:" : "."}` : "Upload documents to have their dates found, or add deadlines by hand."}</p>
+      )}
+      {err && <ErrorNote>{err}</ErrorNote>}
+      {!busy && d.problems.length > 0 && (
+        <ul className="ct-problems">
+          {d.problems.map((x) => (
+            <li key={x.document_id}>
+              <button className="link" onClick={() => props.onInspect({ kind: "doc", docId: x.document_id })}>
+                {x.title}
+              </button>
+              : {x.note}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** The words a date came from, where they are, and any doubt about them. */
+function Proof(props: { proof: Evidence | Deadline; docId: string | null; onInspect: (s: Selection) => void }) {
+  const { proof: e, docId } = props;
+  const pages = e.page_from ? (e.page_from === e.page_to ? `p. ${e.page_from}` : `pp. ${e.page_from}–${e.page_to}`) : null;
+  const edited = "edited" in e && e.edited;
+  const conflict = "conflict" in e ? e.conflict : null;
+  return (
+    <span className="ct-proof">
+      {edited && <span className="muted">Entered by a person. </span>}
+      {!edited && e.quote && (
+        <>
+          <q>{e.quote}</q>{" "}
+          {docId && (
+            <button
+              className="link"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                props.onInspect(e.chunk_id ? { kind: "chunk", docId, chunkId: e.chunk_id, terms: [e.quote!] } : { kind: "doc", docId });
+              }}
+            >
+              {pages ?? "source"}
+            </button>
+          )}
+        </>
+      )}
+      {!edited && e.flag && <span className="ct-flag">{e.flag}</span>}
+      {conflict && <span className="ct-flag">{conflict}</span>}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- deadlines
+
+function Deadlines(props: {
+  matterId: string | null;
+  view: View;
+  rev: number;
+  onChanged: () => void;
+  onInspect: (s: Selection) => void;
+  onOpenContract: (id: string) => void;
+}) {
+  const rows = useLoad(() => contractsApi.deadlines(props.matterId, FILTER[props.view]), [props.matterId, props.view, props.rev]);
+  const matter = useLoad(props.matterId ? () => api.matter(props.matterId!) : null, [props.matterId]);
+  const canAdd = !!matter.data?.my_role && matter.data.my_role !== "viewer";
+  const [editing, setEditing] = useState<string | null>(null); // a deadline id, or "new"
+
+  return (
+    <>
+      {canAdd &&
+        (editing === "new" ? (
+          <DeadlineForm matterId={props.matterId!} onClose={() => setEditing(null)} onSaved={props.onChanged} />
+        ) : (
+          <button className="btn ct-add" onClick={() => setEditing("new")}>
+            Add a deadline
+          </button>
+        ))}
+      {rows.error && <ErrorNote>{rows.error}</ErrorNote>}
+      {rows.data?.length === 0 && (
+        <Empty title={props.view === "open" ? "No open deadlines" : "Nothing here"}>
+          {props.view === "open"
+            ? props.matterId
+              ? "Dates found in documents and dates you add appear here, earliest first."
+              : "Open a matter and use its Contracts & dates tab to find dates in its documents."
+            : "Choose another filter to see more."}
+        </Empty>
+      )}
+      {rows.data && rows.data.length > 0 && (
+        <DeadlineTable
+          rows={rows.data}
+          showMatter={!props.matterId}
+          editing={editing}
+          onEdit={setEditing}
+          onChanged={props.onChanged}
+          onInspect={props.onInspect}
+          onOpenContract={props.onOpenContract}
+        />
+      )}
+    </>
+  );
+}
+
+function DeadlineTable(props: {
+  rows: Deadline[];
+  showMatter: boolean;
+  editing: string | null;
+  onEdit: (id: string | null) => void;
+  onChanged: () => void;
+  onInspect: (s: Selection) => void;
+  onOpenContract: ((id: string) => void) | null;
+}) {
+  const [err, setErr] = useState<string | null>(null);
+  async function act(d: Deadline, body: Parameters<typeof contractsApi.updateDeadline>[1]) {
+    setErr(null);
+    try {
+      await contractsApi.updateDeadline(d.id, body);
+      props.onChanged();
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  }
+  return (
+    <>
+      {err && <ErrorNote>{err}</ErrorNote>}
+      <table className="table ct-table">
+        <thead>
+          <tr>
+            <th>Due</th>
+            <th>Deadline</th>
+            {props.showMatter && <th>Matter</th>}
+            <th>Assigned to</th>
+            <th aria-label="Actions" />
+          </tr>
+        </thead>
+        <tbody>
+          {props.rows.map((d) =>
+            props.editing === d.id ? (
+              <tr key={d.id} className="is-static">
+                <td colSpan={props.showMatter ? 5 : 4}>
+                  <DeadlineForm matterId={d.matter_id} deadline={d} onClose={() => props.onEdit(null)} onSaved={props.onChanged} />
+                </td>
+              </tr>
+            ) : (
+              <tr key={d.id} className={`is-static ct-u-${d.urgency}`}>
+                <td className="nowrap ct-due">
+                  <strong>{day(d.due_date)}</strong>
+                  <small>{d.status === "open" ? inDays(d.days_left) : `${label(d.status)}${d.closed_by ? ` · ${d.closed_by.name}` : ""}`}</small>
+                </td>
+                <td className="cell-title">
+                  <span className="chip">{KIND[d.kind]}</span> {d.title}
+                  {!d.confirmed_by && d.status === "open" && <span className="chip ct-chip-check">To check</span>}
+                  <Proof proof={d} docId={d.document_id} onInspect={props.onInspect} />
+                  {d.notes && <small className="muted">{d.notes}</small>}
+                </td>
+                {props.showMatter && <td>{d.matter_title}</td>}
+                <td>{d.assigned_to?.name ?? <span className="muted">–</span>}</td>
+                <td className="ct-actions">
+                  {d.contract_id && d.source === "contract" && props.onOpenContract && (
+                    <button className="btn btn-small" onClick={() => props.onOpenContract!(d.contract_id!)}>
+                      {d.confirmed_by || !d.can_edit ? "Open contract" : "Check contract"}
+                    </button>
+                  )}
+                  {d.can_edit && d.status === "open" && (
+                    <>
+                      {!d.confirmed_by && d.source !== "contract" && (
+                        <button className="btn btn-small btn-primary" onClick={() => act(d, { confirmed: true })}>
+                          Confirm
+                        </button>
+                      )}
+                      <button className="btn btn-small" onClick={() => act(d, { status: "done" })}>
+                        Done
+                      </button>
+                      <button className="btn btn-small btn-quiet" onClick={() => props.onEdit(d.id)}>
+                        Edit
+                      </button>
+                      <button className="btn btn-small btn-quiet btn-danger-text" onClick={() => act(d, { status: "dismissed" })}>
+                        Dismiss
+                      </button>
+                    </>
+                  )}
+                  {d.can_edit && d.status !== "open" && (
+                    <button className="btn btn-small btn-quiet" onClick={() => act(d, { status: "open" })}>
+                      Reopen
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ),
+          )}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function DeadlineForm(props: { matterId: string; deadline?: Deadline; onClose: () => void; onSaved: () => void }) {
+  const d = props.deadline;
+  const fixed = d?.source === "contract"; // its date and title belong to the contract
+  const people = useLoad(() => api.people(props.matterId), [props.matterId]);
+  const [f, setF] = useState<DeadlineInput>({
+    title: d?.title ?? "",
+    kind: d?.kind ?? "other",
+    due_date: d?.due_date ?? "",
+    remind_days: d?.remind_days ?? null,
+    notes: d?.notes ?? null,
+    assigned_to: d?.assigned_to?.id ?? null,
+  });
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const walled = new Set((people.data?.walls ?? []).map((w) => w.user_id));
+  const set = (x: Partial<DeadlineInput>) => setF((old) => ({ ...old, ...x }));
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setErr(null);
+    try {
+      const { remind_days, notes, assigned_to } = f;
+      if (!d) await contractsApi.addDeadline(props.matterId, f);
+      else if (fixed) await contractsApi.updateDeadline(d.id, { notes, assigned_to, ...(remind_days === null ? {} : { remind_days }) });
+      else await contractsApi.updateDeadline(d.id, { title: f.title, kind: f.kind, due_date: f.due_date, notes, assigned_to, ...(remind_days === null ? {} : { remind_days }) });
+      props.onClose();
+      props.onSaved();
+    } catch (x) {
+      setErr(errorText(x));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="card ct-form" onSubmit={save}>
+      <label className="field ct-wide">
+        <span>What must happen</span>
+        <input required autoFocus disabled={fixed} value={f.title} onChange={(e) => set({ title: e.target.value })} maxLength={300} />
+      </label>
+      <label className="field">
+        <span>Due date</span>
+        <input type="date" required disabled={fixed} value={f.due_date} onChange={(e) => set({ due_date: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>Kind</span>
+        <select disabled={fixed} value={f.kind} onChange={(e) => set({ kind: e.target.value as DeadlineKind })}>
+          {(fixed ? [f.kind] : PERSON_KINDS).map((k) => (
+            <option key={k} value={k}>
+              {KIND[k]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span>Assigned to</span>
+        <select value={f.assigned_to ?? ""} onChange={(e) => set({ assigned_to: e.target.value || null })}>
+          <option value="">Nobody</option>
+          {(people.data?.members ?? [])
+            .filter((m) => !walled.has(m.user_id))
+            .map((m) => (
+              <option key={m.user_id} value={m.user_id}>
+                {m.name}
+              </option>
+            ))}
+        </select>
+      </label>
+      <label className="field">
+        <span>Remind, days before</span>
+        <input
+          type="number"
+          min={0}
+          max={365}
+          placeholder="Default"
+          value={f.remind_days ?? ""}
+          onChange={(e) => set({ remind_days: e.target.value === "" ? null : Number(e.target.value) })}
+        />
+      </label>
+      <label className="field ct-wide">
+        <span>Notes</span>
+        <input value={f.notes ?? ""} onChange={(e) => set({ notes: e.target.value || null })} />
+      </label>
+      {err && <ErrorNote>{err}</ErrorNote>}
+      <div className="row ct-wide">
+        <button className="btn btn-primary" disabled={saving}>
+          {d ? "Save" : "Add deadline"}
+        </button>
+        <button type="button" className="btn btn-quiet" onClick={props.onClose}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------- contracts
+
+function Contracts(props: { matterId: string | null; rev: number; onOpen: (id: string) => void }) {
+  const [q, setQ] = useState("");
+  const [state, setState] = useState<ContractState | "">("");
+  const rows = useLoad(() => contractsApi.contracts(props.matterId, q, state), [props.matterId, q, state, props.rev]);
+  const matter = useLoad(props.matterId ? () => api.matter(props.matterId!) : null, [props.matterId]);
+  const canAdd = !!matter.data?.my_role && matter.data.my_role !== "viewer";
+  return (
+    <>
+      <div className="toolbar">
+        <label className="field field-inline">
+          <span>Find</span>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Title, party, matter" />
+        </label>
+        <label className="field field-inline">
+          <span>Status</span>
+          <select value={state} onChange={(e) => setState(e.target.value as ContractState | "")}>
+            <option value="">Any</option>
+            {(Object.keys(STATE) as ContractState[]).map((s) => (
+              <option key={s} value={s}>
+                {STATE[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="toolbar-gap" />
+        {canAdd && (
+          <button className="btn" onClick={() => props.onOpen("new")}>
+            Add a contract
+          </button>
+        )}
+      </div>
+      {rows.error && <ErrorNote>{rows.error}</ErrorNote>}
+      {rows.data?.length === 0 && (
+        <Empty title={q || state ? "No contracts match" : "No contracts yet"}>
+          {q || state ? "Clear the filters to see more." : "Agreements in a matter's documents are added when they are read for dates."}
+        </Empty>
+      )}
+      {rows.data && rows.data.length > 0 && (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Contract</th>
+              {!props.matterId && <th>Matter</th>}
+              <th>Status</th>
+              <th>Ends</th>
+              <th>Renewal</th>
+              <th>Give notice by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.data.map((c) => (
+              <tr key={c.id} tabIndex={0} onClick={() => props.onOpen(c.id)} onKeyDown={(e) => e.key === "Enter" && props.onOpen(c.id)}>
+                <td className="cell-title">
+                  {c.title} {!c.confirmed_by && <span className="chip ct-chip-check">To check</span>}
+                  {c.parties && <small className="muted">{c.parties}</small>}
+                </td>
+                {!props.matterId && <td>{c.matter_title}</td>}
+                <td>
+                  <StateChip c={c} />
+                </td>
+                <td className="nowrap">
+                  {day(c.expiry_date)}
+                  {c.days_left !== null && c.state !== "terminated" && <small className="ct-sub">{inDays(c.days_left)}</small>}
+                </td>
+                <td>{c.renewal ? { auto: "Automatic", option: "By agreement", none: "None" }[c.renewal] : "–"}</td>
+                <td className="nowrap">{day(c.notice_deadline)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function StateChip({ c }: { c: Contract }) {
+  return <span className={`chip ct-s-${c.state}`}>{STATE[c.state]}</span>;
+}
+
+const BLANK: ContractFields = {
+  title: "",
+  parties: null,
+  value: null,
+  effective_date: null,
+  expiry_date: null,
+  term: null,
+  renewal: null,
+  notice_count: null,
+  notice_unit: null,
+  terminated_on: null,
+  notes: null,
+};
+
+function fieldsOf(c: ContractFields): ContractFields {
+  return Object.fromEntries((Object.keys(BLANK) as (keyof ContractFields)[]).map((k) => [k, c[k]])) as ContractFields;
+}
+
+function ContractEditor(props: {
+  id: string | null;
+  matterId: string | null;
+  onInspect: (s: Selection) => void;
+  onBack: () => void;
+  onOpen: (id: string) => void;
+  onChanged: () => void;
+}) {
+  const [rev, setRev] = useState(0);
+  const load = useLoad(props.id ? () => contractsApi.contract(props.id!) : null, [props.id, rev]);
+  const c = load.data;
+  const [edits, setEdits] = useState<Partial<ContractFields>>({});
+  const [editing, setEditing] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const saved = c ? fieldsOf(c) : BLANK;
+  const f: ContractFields = { ...saved, ...edits };
+  const canEdit = props.id ? !!c?.can_edit : true;
+  const dirty = (Object.keys(edits) as (keyof ContractFields)[]).some((k) => edits[k] !== saved[k]);
+  const set = (x: Partial<ContractFields>) => setEdits((old) => ({ ...old, ...x }));
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const refresh = () => {
+    setEdits({});
+    setRev((r) => r + 1);
+    props.onChanged();
+  };
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      if (props.id) {
+        await contractsApi.update(props.id, edits);
+        refresh();
+      } else {
+        const made = await contractsApi.create(props.matterId!, f);
+        props.onChanged();
+        props.onOpen(made.id);
+      }
+    });
+  };
+
+  const proof = (key: string) => {
+    const e = c?.evidence[key];
+    return e ? <Proof proof={e} docId={c!.document_id} onInspect={props.onInspect} /> : null;
+  };
+  const text = (key: "title" | "parties" | "value" | "term" | "notes", name: string, hint?: string) => (
+    <label className={`field ${key === "title" || key === "parties" || key === "notes" ? "ct-wide" : ""}`}>
+      <span>{name}</span>
+      <input
+        required={key === "title"}
+        disabled={!canEdit}
+        placeholder={hint}
+        value={f[key] ?? ""}
+        onChange={(e) => set({ [key]: key === "title" ? e.target.value : e.target.value || null })}
+      />
+      {proof(key)}
+    </label>
+  );
+  const date = (key: "effective_date" | "expiry_date" | "terminated_on", name: string) => (
+    <label className="field">
+      <span>{name}</span>
+      <input type="date" disabled={!canEdit} value={f[key] ?? ""} onChange={(e) => set({ [key]: e.target.value || null })} />
+      {proof(key)}
+    </label>
+  );
+
+  return (
+    <section>
+      <button className="btn btn-quiet ct-back" onClick={props.onBack}>
+        ← Back to the list
+      </button>
+      {load.error && <ErrorNote>{load.error}</ErrorNote>}
+      {props.id && !c && !load.error && <p className="muted">Loading…</p>}
+      {(c || !props.id) && (
+        <>
+          <div className="ct-head">
+            <h2>{c ? c.title : "New contract"}</h2>
+            {c && <StateChip c={c} />}
+            {c?.document_id && (
+              <button className="link" onClick={() => props.onInspect({ kind: "doc", docId: c.document_id! })}>
+                {c.document_title}
+              </button>
+            )}
+          </div>
+          {c && !c.confirmed_by && (
+            <div className="note note-warn">
+              <p>These terms were read by the AI. Check each one against its source, correct what is wrong, then confirm.</p>
+              {c.can_edit && (
+                <button
+                  className="btn btn-primary"
+                  disabled={busy || dirty}
+                  title={dirty ? "Save your changes first" : undefined}
+                  onClick={() => run(async () => { await contractsApi.confirm(c.id); refresh(); })}
+                >
+                  I have checked these terms
+                </button>
+              )}
+            </div>
+          )}
+          {c?.state === "check_renewal" && (
+            <p className="note note-warn">This contract renews automatically and its end date has passed. If it was renewed, enter the new end date.</p>
+          )}
+          <form className="ct-form ct-terms" onSubmit={save}>
+            {text("title", "Title")}
+            {text("parties", "Parties")}
+            {date("effective_date", "Starts")}
+            {date("expiry_date", "Ends (last day)")}
+            {text("term", "Term, as written")}
+            <label className="field">
+              <span>At the end of the term</span>
+              <select disabled={!canEdit} value={f.renewal ?? ""} onChange={(e) => set({ renewal: (e.target.value || null) as Renewal | null })}>
+                <option value="">Not known</option>
+                <option value="auto">Renews automatically</option>
+                <option value="option">Renews by agreement or option</option>
+                <option value="none">Does not renew</option>
+              </select>
+              {proof("renewal")}
+            </label>
+            <div className="field">
+              <span id="ct-notice">Notice period</span>
+              <div className="ct-notice" role="group" aria-labelledby="ct-notice">
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  aria-label="Number"
+                  disabled={!canEdit}
+                  value={f.notice_count ?? ""}
+                  onChange={(e) =>
+                    set(e.target.value ? { notice_count: Number(e.target.value), notice_unit: f.notice_unit ?? "days" } : { notice_count: null, notice_unit: null })
+                  }
+                />
+                <select
+                  aria-label="Unit"
+                  disabled={!canEdit || !f.notice_count}
+                  value={f.notice_unit ?? "days"}
+                  onChange={(e) => set({ notice_unit: e.target.value as "days" | "months" })}
+                >
+                  <option value="days">days</option>
+                  <option value="months">months</option>
+                </select>
+              </div>
+              {c?.notice_deadline && !dirty && (
+                <span className="ct-proof">
+                  Give notice by <strong>{day(c.notice_deadline)}</strong>, counted back from the end date.
+                </span>
+              )}
+              {proof("notice")}
+            </div>
+            {text("value", "Value, as written", "Rs. 2,40,000 a month")}
+            {date("terminated_on", "Terminated early on")}
+            {text("notes", "Notes")}
+            {err && <ErrorNote>{err}</ErrorNote>}
+            {canEdit && (
+              <div className="row ct-wide">
+                <button className="btn btn-primary" disabled={busy || (!!props.id && !dirty)}>
+                  {props.id ? "Save changes" : "Add contract"}
+                </button>
+                {dirty && props.id && (
+                  <button type="button" className="btn btn-quiet" onClick={() => setEdits({})}>
+                    Discard changes
+                  </button>
+                )}
+                <span className="toolbar-gap" />
+                {c &&
+                  (confirmDelete ? (
+                    <>
+                      <button type="button" className="btn btn-quiet" onClick={() => setConfirmDelete(false)}>
+                        Keep
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={busy}
+                        onClick={() => run(async () => { await contractsApi.remove(c.id); props.onChanged(); props.onBack(); })}
+                      >
+                        Remove from the register
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" className="btn btn-quiet btn-danger-text" onClick={() => setConfirmDelete(true)}>
+                      Remove…
+                    </button>
+                  ))}
+              </div>
+            )}
+          </form>
+          {c?.confirmed_by && <p className="muted">Checked by {c.confirmed_by.name}.</p>}
+          {c && c.deadlines.length > 0 && (
+            <>
+              <h3>Deadlines of this contract</h3>
+              <DeadlineTable
+                rows={c.deadlines}
+                showMatter={false}
+                editing={editing}
+                onEdit={setEditing}
+                onChanged={() => {
+                  setRev((r) => r + 1);
+                  props.onChanged();
+                }}
+                onInspect={props.onInspect}
+                onOpenContract={null}
+              />
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

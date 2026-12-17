@@ -207,6 +207,31 @@ h3 {
   margin-bottom: 8px;
 }
 
+.sign-in {
+  max-width: 400px;
+}
+.sign-in form,
+.sign-in label {
+  display: grid;
+  gap: 6px;
+}
+.sign-in form {
+  gap: 16px;
+  margin-top: 20px;
+}
+.sign-in input {
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.sign-in-error {
+  color: var(--red);
+}
+.who .who-out {
+  color: #fff;
+  border-color: #36507a;
+}
+
 /* ------------------------------------------------------------ panes */
 .pane-head {
   display: flex;

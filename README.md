@@ -27,6 +27,8 @@ tenant-isolated, matter-permissioned, fully audited core.
 | 5 | Agents: typed tools, step loop with budgets, approvals, matter memory, subagents, full trace; 4 built-in agents ([details](docs/steps/step5-agents.md)) | **Done** — 115 tests green on Windows; live Groq run verified |
 | 6 | Drafting studio (add-on): contracts, legal notices, replies, affidavits, powers of attorney, opinions and letters from the lawyer's own facts, no matter needed; firm-wide history, versions, Word export ([details](docs/steps/step6-drafting-studio.md)) | **Done**: 179 tests green on Windows; live on Ollama gpt-oss:20b |
 | 7 | Contracts and deadlines: contract register with expiry, renewal and notice dates; deadlines read from documents with their source and confirmed by a person; firm-wide list, calendar and Excel export ([details](docs/steps/step7-contracts-deadlines.md)) | **Done**: 236 tests green on Windows; browser run end to end; live on Ollama gpt-oss:20b |
+| 8 | Platform sign-in (SSO) on WorkflowHub: the platform token is the session, accounts are created on first sign-in, demo logins off ([details](docs/steps/step8-platform-sign-in.md)) | **Done**: 248 tests green on Windows; browser run against the unpacked zip in Docker |
+| 9 | INSTAVIV LLM API as the AI model: long texts written in parts, checked JSON, rate limits waited out ([details](docs/steps/step9-instaviv-llm.md)) | **Done**: 271 tests green on Windows; live with a key, see the results there |
 
 ## Prerequisites
 

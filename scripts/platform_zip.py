@@ -37,6 +37,7 @@ SECRETS = [
     (re.compile(rb"gsk_[A-Za-z0-9]{20,}"), "a Groq API key"),
     (re.compile(rb"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), "a private key"),
     (re.compile(rb"(?m)^\s*GROQ_API_KEY\s*=\s*\S{8,}"), "a GROQ_API_KEY value"),
+    (re.compile(rb"(?m)^\s*(DATAVIV_)?INSTAVIV_API_KEY\s*[=:]\s*[^\s$#]{8,}"), "an INSTAVIV_API_KEY value"),
 ]
 
 
@@ -80,6 +81,8 @@ def read_env(path: Path) -> dict[str, str]:
         v = v.strip()
         if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
             v = v[1:-1]
+        else:  # as the app reads .env: " # comment" after an unquoted value is not part of it
+            v = re.sub(r"\s+#.*$", "", v)
         env[k.strip()] = v
     return env
 

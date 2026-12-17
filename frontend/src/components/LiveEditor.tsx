@@ -15,6 +15,7 @@ import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
 import { currentToken } from "../api";
+import { renewSession } from "../platformAuth";
 
 export type LiveEvent =
   | { type: "hello"; can_edit: boolean; locked: boolean }
@@ -29,7 +30,7 @@ type Conn = "connecting" | "connected" | "offline" | "refused";
 
 const MSG_APP = 100;
 const REFUSED: Record<number, string> = {
-  4401: "Your session has expired. Switch user again to reconnect.",
+  4401: "Your session has expired. Reload the page to sign in again.",
   4404: "You no longer have access to this matter.",
   4503: "Live editing is not available on this server.",
 };
@@ -91,6 +92,7 @@ export function LiveEditor(props: {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const editable = useRef(new Compartment());
+  const renewed = useRef(false);
   const [generation, setGeneration] = useState(0);
   const [conn, setConn] = useState<Conn>("connecting");
   const [refused, setRefused] = useState<string | null>(null);
@@ -128,6 +130,8 @@ export function LiveEditor(props: {
     provider.on("status", ({ status }) => setConn(status === "connected" ? "connected" : status === "connecting" ? "connecting" : "offline"));
     provider.on("connection-close", (event) => {
       const code = event?.code ?? 0;
+      const sent = provider.protocols[1] || null;
+      provider.protocols = ["dataviv", currentToken() ?? ""]; // reconnect with the session as it is now
       if (code === 4403 || code === 4423) {
         // An edit was refused (read-only or locked for approval): start again from the server's copy.
         setNotice(
@@ -136,6 +140,13 @@ export function LiveEditor(props: {
             : "You can read this draft but not edit it.",
         );
         setTimeout(() => setGeneration((g) => g + 1), 50);
+      } else if (code === 4401 && !renewed.current) {
+        renewed.current = true; // once per editor, so a session that stays refused cannot loop
+        void renewSession(sent).then((ok) => {
+          if (ok) return setGeneration((g) => g + 1);
+          setRefused(REFUSED[code]);
+          setConn("refused");
+        });
       } else if (REFUSED[code]) {
         setRefused(REFUSED[code]);
         setConn("refused");

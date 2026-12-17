@@ -1,5 +1,7 @@
 // Typed client for the Dataviv AI OS backend. Every call is reported to the request log.
 
+import { renewSession } from "./platformAuth";
+
 export type Identity = {
   firm_id: string;
   firm_name: string;
@@ -709,7 +711,8 @@ function describe(body: unknown): { title: string; detail: string } {
 
 // ---------------------------------------------------------------- core fetch
 
-export async function send(method: string, path: string, body?: unknown): Promise<Response> {
+export async function send(method: string, path: string, body?: unknown, retried = false): Promise<Response> {
+  const sentWith = token;
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   let payload: BodyInit | undefined;
@@ -732,6 +735,9 @@ export async function send(method: string, path: string, body?: unknown): Promis
   }
   entry.ms = Math.round(performance.now() - started);
   entry.status = res.status;
+
+  // The platform session may have been renewed or ended: sign in again once, then repeat the request.
+  if (res.status === 401 && !retried && (await renewSession(sentWith))) return send(method, path, body, true);
 
   if (!res.ok) {
     const text = await res.text();

@@ -647,7 +647,7 @@ function ApprovalCard(props: { approval: RunDetail["approvals"][number]; run: Ru
           </div>
         </>
       ) : (
-        <p className="muted">You cannot decide this one. Switch identity to the matter lead to approve it.</p>
+        <p className="muted">You cannot decide this one; it is waiting for the matter lead.</p>
       )}
       {err && <ErrorNote>{err}</ErrorNote>}
     </div>

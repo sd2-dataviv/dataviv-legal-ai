@@ -5,42 +5,66 @@
 #   postgres  PostgreSQL 16 with row-level security (internal only, no published port)
 #   qdrant    vector store for search by meaning (internal only)
 #
-# Secrets are environment values, never files in the zip. Set them in the platform if it allows:
-#   GROQ_API_KEY (+ DATAVIV_LLM_BACKEND=groq) for real AI answers; without them the AI runs offline
-#   DATAVIV_JWT_SECRET, POSTGRES_PASSWORD, APP_DB_PASSWORD for anything beyond a demo.
+# People sign in through the platform (SSO). WorkflowHub itself sets WFH_AUTH_SERVICE_URL, WFH_APP_KEY,
+# WFH_APP_API_SECRET and WFH_APP_API_AUDIENCE when it starts the app: never write them here.
+#
+# Needed for AI answers: INSTAVIV_API_KEY, from frontend.instavivai.com, Settings, API Keys. It is a secret, so
+# it is not in this file. Without it everything else works and the AI says that the key is missing.
+#
+# No value below is a secret. Worth setting in the platform if it allows (all optional):
+#   DATAVIV_PLATFORM_ROLES              who runs the workspace: "asha@firm.in=partner,it@firm.in=admin"
+#   DATAVIV_OLLAMA_URL                  the server of the search model, if it is not the one below
+#   POSTGRES_PASSWORD, APP_DB_PASSWORD  before the FIRST start only; the database is not reachable from outside
 
 services:
   web:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # 0 = small image, the search model runs on the Ollama server. 1 = also PyTorch (about 1 GB), needed
+        # for DATAVIV_EMBEDDINGS_BACKEND=local.
+        SEMANTIC: ${SEMANTIC:-0}
     command: ["api"]
     ports:
-      - "8010:8010"
+      - "8010"                                    # container port only; WorkflowHub picks the host port
     environment:
-      DATAVIV_ENV: ${DATAVIV_ENV:-dev}            # dev = seeded demo firm and sign-in as any demo user
+      # Platform sign-in: the person's platform token is the session, and the demo logins are off whatever
+      # DATAVIV_ENV says. Someone new gets an account with this role (they see only the matters they open or
+      # are added to); empty = only people who already have an account get in.
+      DATAVIV_PLATFORM_SSO: "true"
+      DATAVIV_PLATFORM_NEW_USER_ROLE: ${DATAVIV_PLATFORM_NEW_USER_ROLE-associate}
+      DATAVIV_PLATFORM_FIRM_NAME: ${DATAVIV_PLATFORM_FIRM_NAME:-Dataviv Legal}
+      DATAVIV_PLATFORM_ROLES: ${DATAVIV_PLATFORM_ROLES:-}
+      DATAVIV_ENV: ${DATAVIV_ENV:-dev}            # dev = signing can be simulated while e-sign is in test mode
       DATAVIV_PORT: "8010"
       DATAVIV_DATABASE_URL: postgresql+asyncpg://app_user:${APP_DB_PASSWORD:-app_user_dev_only}@postgres:5432/dataviv
       DATAVIV_DATABASE_OWNER_URL: postgresql+asyncpg://dataviv:${POSTGRES_PASSWORD:-dataviv_dev_only}@postgres:5432/dataviv
-      DATAVIV_JWT_SECRET: ${DATAVIV_JWT_SECRET:-change-me-dev-only-secret-32-bytes-min}
-      DATAVIV_SEED_ON_START: "true"
+      DATAVIV_SEED_ON_START: ${DATAVIV_SEED_ON_START:-false}   # true = add the sample firms (no one can sign in as them)
       DATAVIV_BOOTSTRAP_APP_ROLE: "true"         # create app_user in the stock postgres image
       DATAVIV_RUN_WORKER_IN_API: "true"
       DATAVIV_STORAGE_DIR: /app/var/storage
       DATAVIV_FORWARDED_ALLOW_IPS: "*"            # behind the platform's proxy
-      # AI model: offline "fake" until a Groq key is supplied
-      DATAVIV_LLM_BACKEND: ${DATAVIV_LLM_BACKEND:-fake}
+      # AI model: the platform's own LLM API (llm.instavivai.com). "ollama" = gpt-oss:20b on the office server
+      # below (no key); "groq" + GROQ_API_KEY = Groq; "fake" = offline test answers.
+      DATAVIV_LLM_BACKEND: ${DATAVIV_LLM_BACKEND:-instaviv}
+      INSTAVIV_API_KEY: ${INSTAVIV_API_KEY:-}
+      DATAVIV_INSTAVIV_BASE_URL: ${DATAVIV_INSTAVIV_BASE_URL:-https://llm.instavivai.com/v1}
+      DATAVIV_INSTAVIV_MODEL: ${DATAVIV_INSTAVIV_MODEL:-gpt-oss:20b}   # "auto" = faster, but worse with dates
+      # The office Ollama server: a model server only, never a sign-in address
+      DATAVIV_OLLAMA_URL: ${DATAVIV_OLLAMA_URL:-http://192.168.0.84:11434}
+      DATAVIV_LLM_DEFAULT_MODEL: ${DATAVIV_LLM_DEFAULT_MODEL:-gpt-oss:20b}
+      DATAVIV_LLM_MODELS: ${DATAVIV_LLM_MODELS:-["gpt-oss:20b"]}
+      DATAVIV_LLM_TIMEOUT_SECONDS: ${DATAVIV_LLM_TIMEOUT_SECONDS:-300}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-      # Search by meaning: bge-m3 on CPU (downloaded once, about 2.2 GB) + Qdrant
-      DATAVIV_EMBEDDINGS_BACKEND: ${DATAVIV_EMBEDDINGS_BACKEND:-local}
+      # Search by meaning: bge-m3 on that Ollama server + Qdrant. If it cannot be reached, search still
+      # works by keyword and says so.
+      DATAVIV_EMBEDDINGS_BACKEND: ${DATAVIV_EMBEDDINGS_BACKEND:-ollama}
+      DATAVIV_EMBEDDINGS_MODEL: ${DATAVIV_EMBEDDINGS_MODEL:-bge-m3}
       DATAVIV_EMBEDDINGS_DEVICE: cpu
       DATAVIV_VECTOR_STORE: qdrant
       DATAVIV_QDRANT_URL: http://qdrant:6333
       # E-signature: test mode until DocuSign settings are supplied (see docs/steps/step2e-esignature.md)
-      # Shared API (node.yaml api:): WorkflowHub sets WFH_APP_API_SECRET, WFH_APP_API_AUDIENCE and
-      # WFH_AUTH_SERVICE_URL itself when it starts the app. Callers act as the Dataviv user with the same
-      # e-mail; in dev only, a caller without one acts as this demo user (empty = refuse them).
-      DATAVIV_PLATFORM_FALLBACK_EMAIL: ${DATAVIV_PLATFORM_FALLBACK_EMAIL:-asha@sharma-associates.in}
       DATAVIV_ESIGN_BACKEND: ${DATAVIV_ESIGN_BACKEND:-fake}
       # Set these as platform environment values (and DATAVIV_ESIGN_BACKEND=docusign) to sign with DocuSign.
       # The private key is the PEM text itself; "\n" escapes are accepted for one-line fields.

@@ -13,8 +13,9 @@ from app.core.platform import (
     identity_from_platform_token,
     identity_from_wfh_user,
     principal_for_platform_user,
+    principal_from_bearer,
 )
-from app.core.security import Principal, principal_from_token
+from app.core.security import Principal
 from app.db.session import tenant_session
 
 _bearer = HTTPBearer(auto_error=False)
@@ -28,9 +29,9 @@ async def get_principal(
     # 1. Another app or an AI agent, forwarded by WorkflowHub (signed by the platform): see app/core/platform.py
     if x_wfh_user:
         return await principal_for_platform_user(identity_from_wfh_user(x_wfh_user))
-    # 2. Our own token: the console, the dev identities, OIDC
+    # 2. The console: the person's platform token (platform sign-in), or our own (dev identities, OIDC)
     if creds is not None:
-        return principal_from_token(creds.credentials)
+        return await principal_from_bearer(creds.credentials)
     # 3. A script calling with a person's platform token
     if x_auth_token:
         return await principal_for_platform_user(await identity_from_platform_token(x_auth_token))

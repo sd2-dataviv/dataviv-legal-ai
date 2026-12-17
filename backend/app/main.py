@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import system
+from app.api import auth, system
 from app.core.config import get_settings
 from app.core.embeddings import get_embedder
 from app.core.errors import install_error_handlers
@@ -96,6 +96,7 @@ def create_app() -> FastAPI:
     )
     install_error_handlers(app)
     app.include_router(system.router)
+    app.include_router(auth.router)
     app.include_router(matters_router)
     app.include_router(vault_router)
     app.include_router(assistant_router)

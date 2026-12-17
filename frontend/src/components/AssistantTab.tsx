@@ -497,8 +497,8 @@ function Composer(props: {
         </button>
         <span className="toolbar-gap" />
         <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Model" title={props.modelsError ?? "Model"}>
-          <option value="auto">Auto{props.defaultModel ? ` (${props.defaultModel})` : ""}</option>
-          {props.models.map((m) => (
+          <option value="auto">Auto{props.defaultModel && props.defaultModel !== "auto" ? ` (${props.defaultModel})` : ""}</option>
+          {props.models.filter((m) => m !== "auto").map((m) => (
             <option key={m} value={m}>
               {m}
             </option>
@@ -507,8 +507,8 @@ function Composer(props: {
       </div>
       {props.backend === "fake" && (
         <p className="note">
-          The API is using the offline test model, which only quotes passages. Set DATAVIV_LLM_BACKEND=ollama
-          (local model) or groq in backend\.env and restart to use a real model.
+          The API is using the offline test model, which only quotes passages. Set DATAVIV_LLM_BACKEND=instaviv
+          (or ollama, or groq) in backend\.env and restart to use a real model.
         </p>
       )}
       {props.modelsError && <ErrorNote>{props.modelsError}</ErrorNote>}

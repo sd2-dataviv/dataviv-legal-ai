@@ -35,9 +35,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFound, Unauthorised
+from app.core.errors import Forbidden, NotFound, Unauthorised, Unavailable
 from app.core.permissions import EDIT_ROLES, matter_role
-from app.core.security import Principal, principal_from_token
+from app.core.platform import principal_from_bearer
+from app.core.security import Principal
 from app.db.session import after_commit, tenant_session
 from app.modules.drafts.models import Draft, DraftLive, DraftVersion
 
@@ -64,6 +65,7 @@ log = logging.getLogger("dataviv.drafts.live")
 TEXT = "content"
 MSG_SYNC, MSG_AWARENESS, MSG_QUERY_AWARENESS = 0, 1, 3
 MSG_APP = 100  # Dataviv events (JSON) on the same socket: changed, locked, access
+CLOSE_TRY_LATER = 1013  # the standard "try again later" code
 CLOSE_UNAUTHORISED, CLOSE_VIEWER, CLOSE_NOT_FOUND, CLOSE_LOCKED, CLOSE_UNAVAILABLE = (
     4401,
     4403,
@@ -398,9 +400,11 @@ async def serve(ws: WebSocket, draft_id: uuid.UUID) -> None:
     if not ours or len(offered) < 2:
         return await _close(ws, CLOSE_UNAUTHORISED, "Missing token")
     try:
-        p = principal_from_token(offered[1])
-    except Unauthorised:
+        p = await principal_from_bearer(offered[1])
+    except (Unauthorised, Forbidden):
         return await _close(ws, CLOSE_UNAUTHORISED, "Invalid or expired token")
+    except Unavailable:
+        return await _close(ws, CLOSE_TRY_LATER, "Sign-in cannot be checked right now")  # the editor retries
     try:
         async with tenant_session(p.firm_id) as db:
             draft, role = await draft_for_live(db, p, draft_id)

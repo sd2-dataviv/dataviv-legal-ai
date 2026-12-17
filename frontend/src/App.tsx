@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, setIdentity, type Identity } from "./api";
+import { api, currentToken, setIdentity, type Identity } from "./api";
 import { useInterval, useLoad } from "./hooks";
 import { MatterRail } from "./components/MatterRail";
 import { Workspace } from "./components/Workspace";
@@ -8,6 +8,8 @@ import { RequestLog } from "./components/RequestLog";
 import { DraftingStudio } from "./components/DraftingStudio";
 import { ContractsBoard } from "./components/ContractsBoard";
 import { contractsApi } from "./contracts-api";
+import { SignIn } from "./components/SignIn";
+import { rememberSignedIn, signOut, type SignedInUser } from "./platformAuth";
 
 type View = "matters" | "dates" | "studio";
 
@@ -27,8 +29,10 @@ function store(key: string, value: string | null): void {
   }
 }
 
-export function App() {
-  const identities = useLoad(() => api.identities(), []);
+/** platform: people sign in through the hosting platform, so there is no identity switcher. */
+export function App({ platform, signedIn }: { platform: boolean; signedIn: SignedInUser | null }) {
+  const [user, setUser] = useState(signedIn);
+  const identities = useLoad(platform ? null : () => api.identities(), []);
   const [userId, setUserId] = useState<string | null>(stored("dv.user"));
   const [pasted, setPasted] = useState("");
   const [matterId, setMatterId] = useState<string | null>(stored("dv.matter"));
@@ -42,16 +46,17 @@ export function App() {
   const [datesRev, setDatesRev] = useState(0);
 
   const list = identities.data ?? [];
-  const current: Identity | null =
-    list.find((i) => i.user_id === userId) ??
+  const current: Identity | null = platform
+    ? user && { ...user, access_token: currentToken() ?? "" }
+    : list.find((i) => i.user_id === userId) ??
     list[0] ??
     (pasted
       ? { firm_id: "", firm_name: "Pasted token", user_id: "pasted", name: "Pasted token", email: "", role: "?", access_token: pasted }
       : null);
   // Set before children render so their first request already carries the right token.
-  setIdentity(current?.access_token ?? null, current ? `${current.name} (${current.role})` : "anonymous");
+  if (!platform) setIdentity(current?.access_token ?? null, current ? `${current.name} (${current.role})` : "anonymous");
 
-  useEffect(() => store("dv.user", current?.user_id ?? null), [current?.user_id]);
+  useEffect(() => (platform ? rememberSignedIn : (id: string | null) => store("dv.user", id))(current?.user_id ?? null), [platform, current?.user_id]);
   useEffect(() => store("dv.matter", matterId), [matterId]);
   useEffect(() => store("dv.view", view), [view]);
 
@@ -85,34 +90,47 @@ export function App() {
           <span className="brand-name">Dataviv AI OS</span>
           <span className="brand-sub">Backend test console</span>
         </div>
-        <nav className="view-switch" aria-label="Area">
-          <button className={view === "matters" ? "is-on" : ""} onClick={() => setView("matters")}>
-            Matters
-          </button>
-          <button
-            className={view === "dates" ? "is-on" : ""}
-            onClick={() => {
-              setView("dates");
-              setSelection(null);
-            }}
-          >
-            Contracts &amp; deadlines
-            {urgent > 0 && (
-              <span className="view-badge" title="Overdue or due in the next 7 days">
-                {urgent}
-              </span>
-            )}
-          </button>
-          <button className={view === "studio" ? "is-on" : ""} onClick={() => setView("studio")}>
-            Drafting studio
-          </button>
-        </nav>
+        {(current || !platform) && (
+          <nav className="view-switch" aria-label="Area">
+            <button className={view === "matters" ? "is-on" : ""} onClick={() => setView("matters")}>
+              Matters
+            </button>
+            <button
+              className={view === "dates" ? "is-on" : ""}
+              onClick={() => {
+                setView("dates");
+                setSelection(null);
+              }}
+            >
+              Contracts &amp; deadlines
+              {urgent > 0 && (
+                <span className="view-badge" title="Overdue or due in the next 7 days">
+                  {urgent}
+                </span>
+              )}
+            </button>
+            <button className={view === "studio" ? "is-on" : ""} onClick={() => setView("studio")}>
+              Drafting studio
+            </button>
+          </nav>
+        )}
         <div className={`health health-${health}`} title="GET /health every 15 s">
           <span className="health-dot" aria-hidden="true" />
           {health === "ok" ? `API up${env ? ` · ${env}` : ""}` : health === "down" ? "API down" : "Checking API"}
         </div>
         <div className="who">
-          {list.length > 0 ? (
+          {platform ? (
+            current && (
+              <>
+                <span className="who-label" title={current.email}>
+                  {current.name} · {current.role}
+                </span>
+                <button className="btn btn-quiet btn-small who-out" onClick={() => void signOut()}>
+                  Sign out
+                </button>
+              </>
+            )
+          ) : list.length > 0 ? (
             <label className="who-select">
               <span className="who-label">Acting as</span>
               <select
@@ -152,7 +170,9 @@ export function App() {
         </div>
       </header>
 
-      {!current ? (
+      {!current && platform ? (
+        <SignIn onSignedIn={setUser} />
+      ) : !current ? (
         <div className="boot">
           <h1>Choose who you are</h1>
           <p>
@@ -217,7 +237,7 @@ export function App() {
           )}
         </div>
       )}
-      <RequestLog />
+      {current && <RequestLog />}
     </div>
   );
 }

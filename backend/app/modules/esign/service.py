@@ -393,7 +393,7 @@ async def void(db: AsyncSession, p: Principal, request_id: uuid.UUID, body: Sign
 async def simulate(db: AsyncSession, p: Principal, request_id: uuid.UUID, body: FakeAct) -> SignatureOut:
     """Test mode only: play the signers' part (open, sign, decline), then sync as a callback would."""
     s = get_settings()
-    if not s.dev_auth_enabled or s.esign_backend != "fake":
+    if not s.dev_mode or s.esign_backend != "fake":
         raise NotFound("Not found")
     req, _, role = await _request(db, p, request_id, lock=True)
     if role not in MANAGER_ROLES | {"member"}:

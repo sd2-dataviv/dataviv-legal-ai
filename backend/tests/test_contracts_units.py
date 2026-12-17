@@ -26,7 +26,6 @@ from app.modules.contracts.extract import (
     merge_terms,
     passed_over,
     read_terms,
-    recite,
 )
 from app.modules.contracts.models import Contract, Deadline
 from app.modules.review.extract import FieldAnswer, Passage
@@ -191,16 +190,26 @@ def test_an_inexact_quote_never_loses_a_notice() -> None:
     assert "notice" not in values and "by hand" in proofs["notice"]["flag"]
 
 
+def test_an_inexact_quote_of_the_term_does_not_lose_the_end_date() -> None:
+    """Seen live: right answer, quote not word for word, and the contract had no end date at all."""
+    given = answers(LEASE, effective_date=("commences on 1 April 2026", "2026-04-01"))
+    said = FieldAnswer("done", "eleven months", None, "for eleven months from commencement", None, False, "x")
+    said.passage = given["effective_date"].passage
+    values, proofs = read_terms({**given, "term": said})
+    assert values["expiry_date"] == date(2027, 2, 28) and proofs["expiry_date"]["verified"] is False
+    assert (
+        "Worked out" in proofs["expiry_date"]["flag"]
+        and "term of eleven months" in proofs["expiry_date"]["quote"]
+    )
+
+    said.answer = "twelve months"  # the document says no such thing
+    values, _ = read_terms({**given, "term": said})
+    assert "expiry_date" not in values
+
+
 def test_a_right_quote_with_the_wrong_passage_number_is_put_right() -> None:
     """Found with the live model: the notice clause, word for word, cited to the fee clause."""
-    quote = "by giving one month's prior written notice to the other"
-    given = answers("The Licensee shall pay Rs. 85,000/- per month.", notice=(quote, None))
-    right = Passage("S2", uuid.uuid4(), 3, 3, f"Either party may terminate this agreement {quote}.")
-    recite(list(given.values()), [given["notice"].passage, right])  # type: ignore[list-item]
-    values, proofs = read_terms(given)
-    assert values["notice"] == (1, "months") and proofs["notice"]["verified"] is True
-    assert proofs["notice"]["chunk_id"] == str(right.chunk_id) and proofs["notice"]["page_from"] == 3
-
+    right = Passage("S1", uuid.uuid4(), 3, 3, "Either party may terminate this agreement.")
     raw = {"title": "Pay", "kind": "payment", "due_date": "2027-01-15", "source": "S1"}
     pay = Passage("S2", uuid.uuid4(), 5, 5, "The Client shall pay on or before 15.01.2027.")
     got = check_deadline({**raw, "quote": "shall pay on or before 15.01.2027"}, {"S1": right, "S2": pay}, NOW)

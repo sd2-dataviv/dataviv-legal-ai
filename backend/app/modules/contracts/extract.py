@@ -18,7 +18,8 @@ import logging
 import re
 import textwrap
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from html import escape, unescape
 from typing import Any, cast
@@ -49,10 +50,11 @@ from app.modules.review.extract import (
     FieldAnswer,
     Passage,
     ask_fields,
+    cited_passage,
     complete_with_retry,
     passages_for,
 )
-from app.modules.review.normalise import check, quote_in
+from app.modules.review.normalise import quote_in
 from app.modules.vault.models import Chunk, Document
 
 log = logging.getLogger("dataviv.contracts")
@@ -112,26 +114,6 @@ def _quoted(a: FieldAnswer) -> bool:
     return bool(a.status == "done" and a.quote and a.passage and quote_in(a.quote, a.passage.text))
 
 
-def _cited(quote: str, cited: Passage | None, passages: Iterable[Passage]) -> Passage | None:
-    """The passage the quote is from. Models copy the words exactly and still give the wrong passage number."""
-    if cited is not None and quote_in(quote, cited.text):
-        return cited
-    if len(quote) < 15:  # "30 days" could be from anywhere
-        return cited
-    return next((p for p in passages if quote_in(quote, p.text)), cited)
-
-
-def recite(answers: list[FieldAnswer], passages: list[Passage]) -> None:
-    """Point each answer at the passage its quote is really from, and check it against that one."""
-    for a in answers:
-        if a.status != "done" or not a.quote:
-            continue
-        p = _cited(a.quote, a.passage, passages)
-        if p is not None and p is not a.passage:
-            a.passage = p
-            a.verified, a.flag = check(a.answer or "", a.quote, p.text)
-
-
 def _sentence(passage: str, wanted: Callable[[str], bool]) -> str | None:
     """The document's own sentence, for when the model's quote of it was not exact."""
     return next((s.text.strip()[:1000] for s in parse_answer(passage) if wanted(s.text)), None)
@@ -170,9 +152,12 @@ def read_terms(answers: dict[str, FieldAnswer]) -> tuple[Values, Proofs]:
 
     # An end date that is not written in the document: prefer our own arithmetic to the model's
     term, start = answers["term"], values.get("effective_date")
-    if start and _quoted(term) and not proofs.get("expiry_date", {}).get("verified"):
-        written = [f.period for f in find_periods(term.quote or "")]
+    if start and term.status == "done" and term.passage and not proofs.get("expiry_date", {}).get("verified"):
         said = parse_period(term.answer or "")  # tells the term from, say, a lock-in in the same sentence
+        if not _quoted(term):  # the document's own sentence with that period, if it has one
+            own = _sentence(term.passage.text, lambda s: said in [f.period for f in find_periods(s)])
+            term = replace(term, quote=own or "")
+        written = [f.period for f in find_periods(term.quote or "")]
         period = said if said in written else written[0] if written else None
         if period is not None:
             flag = f"Worked out, not stated: {period.count} {period.unit} from {start:%d %B %Y}"
@@ -377,7 +362,7 @@ def check_deadline(raw: dict[str, Any], by_key: dict[str, Passage], now: date) -
         return None
     passage = by_key.get(str(raw.get("source") or "").strip())
     quote = unescape(str(raw.get("quote") or "")).strip()  # passages are sent escaped: "A &amp; B"
-    passage = _cited(quote, passage, by_key.values())
+    passage = cited_passage(quote, passage, by_key.values())
     title = " ".join(unescape(str(raw.get("title") or "")).split())[:300]
     if due < now or passage is None or not title:
         return None
@@ -631,7 +616,6 @@ async def scan_document(
         if completion is not None:
             completions.append(completion)
         if error is None:
-            recite(answers, passages)
             terms = read_terms(dict(zip(QUESTIONS, answers, strict=True)))
     groups = batches(chunks, now, s.review_context_chars)
     if len(groups) > s.deadline_max_calls:

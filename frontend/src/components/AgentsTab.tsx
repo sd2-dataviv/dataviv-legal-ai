@@ -491,7 +491,7 @@ function AgentApproval(props: { approval?: Approval; onDecided: () => void }) {
           </div>
         </>
       ) : (
-        <p className="muted">You cannot decide this one; switch identity to someone who can.</p>
+        <p className="muted">You cannot decide this one; it is waiting for someone who can.</p>
       )}
       {err && <ErrorNote>{err}</ErrorNote>}
     </div>

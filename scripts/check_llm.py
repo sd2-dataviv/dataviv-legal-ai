@@ -18,10 +18,14 @@ async def main() -> int:
     s = get_settings()
     if s.llm_backend == "ollama":
         where = f"server: {s.ollama_url}   context: {s.ollama_num_ctx} tokens"
+    elif s.llm_backend == "instaviv":
+        key = s.instaviv_api_key.get_secret_value().strip() if s.instaviv_api_key else ""
+        where = f"server: {s.instaviv_base_url}   INSTAVIV_API_KEY: {'set' if key else 'missing'}"
     else:
         key = s.groq_api_key.get_secret_value().strip() if s.groq_api_key else ""
         where = f"GROQ_API_KEY: {'set' if key else 'missing'}"
-    print(f"Backend: {s.llm_backend}   default model: {s.llm_default_model}   {where}")
+    default = s.instaviv_model if s.llm_backend == "instaviv" else s.llm_default_model
+    print(f"Backend: {s.llm_backend}   default model: {default}   {where}")
     try:
         gw = gateway_for({})
         print(f"Calling {gw.policy.default} (streamed) ...", flush=True)

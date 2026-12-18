@@ -4,7 +4,9 @@ import {
   contractsApi,
   day,
   inDays,
+  STATE_LABEL,
   type Contract,
+  type ContractDetail,
   type ContractFields,
   type ContractState,
   type Deadline,
@@ -13,20 +15,17 @@ import {
   type DeadlineKind,
   type Evidence,
   type Renewal,
+  type SavedView,
+  type ViewPage,
 } from "../contracts-api";
 import { useInterval, useLoad } from "../hooks";
 import type { Selection } from "./Inspector";
+import { AskContracts, Overview, useVisible, type Asked } from "./Insights";
 import { Empty, ErrorNote } from "./ui";
+import { roleName } from "./UserMenu";
 import "./contracts.css";
 
-const STATE: Record<ContractState, string> = {
-  active: "Active",
-  expiring: "Ending soon",
-  expired: "Expired",
-  check_renewal: "Renewed? Check",
-  terminated: "Terminated",
-  no_end_date: "No end date",
-};
+const STATE: Record<ContractState, string> = STATE_LABEL;
 const KIND: Record<DeadlineKind, string> = {
   expiry: "Contract ends",
   renewal_notice: "Notice",
@@ -58,12 +57,18 @@ export function ContractsBoard(props: {
   onChanged?: () => void;
 }) {
   const { matterId, onInspect } = props;
-  const [pane, setPane] = useState<"deadlines" | "contracts">("deadlines");
+  const [pane, setPane] = useState<"deadlines" | "contracts" | "overview" | "ask">("deadlines");
   const [view, setView] = useState<View>("open");
   const [open, setOpen] = useState<string | null>(null); // a contract id, or "new"
   const [rev, setRev] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const sum = useLoad(() => contractsApi.summary(matterId), [matterId, rev]);
+  // Live: lists and counts follow other people's changes while the tab is in front (the overview polls itself)
+  const visible = useVisible();
+  const [asked, setAsked] = useState<Asked>({ question: "", out: null });
+  const [cq, setCq] = useState("");
+  const [cstate, setCstate] = useState<ContractState | "">("");
+  useInterval(() => setRev((r) => r + 1), 30000, visible && !open && (pane === "deadlines" || pane === "contracts"));
   const changed = () => {
     setRev((r) => r + 1);
     props.onChanged?.();
@@ -110,6 +115,12 @@ export function ContractsBoard(props: {
           <button className={pane === "contracts" ? "is-on" : ""} onClick={() => setPane("contracts")}>
             Contracts
           </button>
+          <button className={pane === "overview" ? "is-on" : ""} onClick={() => setPane("overview")}>
+            Dashboard
+          </button>
+          <button className={pane === "ask" ? "is-on" : ""} onClick={() => setPane("ask")}>
+            Ask
+          </button>
         </div>
         {pane === "deadlines" && (
           <label className="field field-inline">
@@ -124,6 +135,19 @@ export function ContractsBoard(props: {
               <option value="closed">Everything, with done and dismissed</option>
             </select>
           </label>
+        )}
+        {(pane === "deadlines" || pane === "contracts") && (
+          <Views
+            page={pane}
+            current={pane === "deadlines" ? { view } : { q: cq, state: cstate }}
+            onApply={(f) => {
+              if (pane === "deadlines") setView((f.view as View) in FILTER ? (f.view as View) : "open");
+              else {
+                setCq(typeof f.q === "string" ? f.q : "");
+                setCstate(typeof f.state === "string" && f.state in STATE ? (f.state as ContractState) : "");
+              }
+            }}
+          />
         )}
         <span className="toolbar-gap" />
         <button
@@ -141,8 +165,12 @@ export function ContractsBoard(props: {
 
       {pane === "deadlines" ? (
         <Deadlines matterId={matterId} view={view} rev={rev} onChanged={changed} onInspect={onInspect} onOpenContract={setOpen} />
+      ) : pane === "contracts" ? (
+        <Contracts matterId={matterId} rev={rev} onOpen={setOpen} q={cq} setQ={setCq} state={cstate} setState={setCstate} />
+      ) : pane === "overview" ? (
+        <Overview matterId={matterId} rev={rev} />
       ) : (
-        <Contracts matterId={matterId} rev={rev} onOpen={setOpen} />
+        <AskContracts matterId={matterId} onOpen={setOpen} asked={asked} onAsked={setAsked} />
       )}
     </section>
   );
@@ -238,7 +266,7 @@ function Proof(props: { proof: Evidence | Deadline; docId: string | null; onInsp
       {!edited && e.quote && (
         <>
           <q>{e.quote}</q>{" "}
-          {docId && (
+          {docId ? (
             <button
               className="link"
               onClick={(ev) => {
@@ -248,6 +276,8 @@ function Proof(props: { proof: Evidence | Deadline; docId: string | null; onInsp
             >
               {pages ?? "source"}
             </button>
+          ) : (
+            pages && <span className="muted">{pages}</span>
           )}
         </>
       )}
@@ -497,9 +527,16 @@ function DeadlineForm(props: { matterId: string; deadline?: Deadline; onClose: (
 
 // ---------------------------------------------------------------- contracts
 
-function Contracts(props: { matterId: string | null; rev: number; onOpen: (id: string) => void }) {
-  const [q, setQ] = useState("");
-  const [state, setState] = useState<ContractState | "">("");
+function Contracts(props: {
+  matterId: string | null;
+  rev: number;
+  onOpen: (id: string) => void;
+  q: string;
+  setQ: (q: string) => void;
+  state: ContractState | "";
+  setState: (s: ContractState | "") => void;
+}) {
+  const { q, setQ, state, setState } = props;
   const rows = useLoad(() => contractsApi.contracts(props.matterId, q, state), [props.matterId, q, state, props.rev]);
   const matter = useLoad(props.matterId ? () => api.matter(props.matterId!) : null, [props.matterId]);
   const canAdd = !!matter.data?.my_role && matter.data.my_role !== "viewer";
@@ -683,12 +720,35 @@ function ContractEditor(props: {
           <div className="ct-head">
             <h2>{c ? c.title : "New contract"}</h2>
             {c && <StateChip c={c} />}
-            {c?.document_id && (
+            {c?.document_id ? (
               <button className="link" onClick={() => props.onInspect({ kind: "doc", docId: c.document_id! })}>
                 {c.document_title}
               </button>
+            ) : (
+              c?.document_title && <span className="muted">{c.document_title}</span>
+            )}
+            <span className="toolbar-gap" />
+            {c && (
+              <button
+                className="btn btn-quiet"
+                title="One page in Word: the terms, the words each came from, and the dates to act on"
+                onClick={() => contractsApi.summaryDocx(c.id).catch((e) => setErr(errorText(e)))}
+              >
+                Terms summary (Word)
+              </button>
             )}
           </div>
+          {c?.access === "firm_admin" && (
+            <p className="note">
+              You see this contract as a firm administrator: {c.matter_title} is not one of your matters. You can read its terms and
+              dates, but not change them or open its documents.
+            </p>
+          )}
+          {c?.access === "shared" && (
+            <p className="note">
+              This contract from {c.matter_title} was shared with you to read. You cannot change it or open the matter's documents.
+            </p>
+          )}
           {c && !c.confirmed_by && (
             <div className="note note-warn">
               <p>These terms were read by the AI. Check each one against its source, correct what is wrong, then confirm.</p>
@@ -793,6 +853,7 @@ function ContractEditor(props: {
             )}
           </form>
           {c?.confirmed_by && <p className="muted">Checked by {c.confirmed_by.name}.</p>}
+          {c && (c.access === "edit" || c.access === "read") && <Sharing c={c} onChanged={() => setRev((r) => r + 1)} />}
           {c && c.deadlines.length > 0 && (
             <>
               <h3>Deadlines of this contract</h3>
@@ -813,5 +874,210 @@ function ContractEditor(props: {
         </>
       )}
     </section>
+  );
+}
+
+/** Share one contract with a colleague who is not on its matter: they read its terms and dates, nothing else. */
+function Sharing({ c, onChanged }: { c: ContractDetail; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const users = useLoad(open ? () => api.users() : null, [open]);
+  const people = useLoad(open ? () => api.people(c.matter_id) : null, [open, c.matter_id]);
+  const [userId, setUserId] = useState("");
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const onMatter = new Set((people.data?.members ?? []).map((m) => m.user_id));
+  const walled = new Set((people.data?.walls ?? []).map((w) => w.user_id));
+  const already = new Set(c.shares.map((s) => s.user.id));
+  const choices = (users.data ?? []).filter((u) => u.role !== "client" && !onMatter.has(u.id) && !walled.has(u.id) && !already.has(u.id));
+
+  async function act(fn: () => Promise<unknown>) {
+    setBusy(true);
+    setErr(null);
+    try {
+      await fn();
+      setUserId("");
+      setNote("");
+      onChanged();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="ct-share">
+      <h3>Shared outside the matter</h3>
+      {c.shares.length === 0 ? (
+        <p className="muted">Only the people on {c.matter_title} (and firm administrators) see this contract.</p>
+      ) : (
+        <ul className="ct-share-list">
+          {c.shares.map((s) => (
+            <li key={s.user.id}>
+              <strong>{s.user.name}</strong> <span className="muted">{s.email}</span>
+              {s.note && <span className="muted"> · “{s.note}”</span>}
+              <span className="muted"> · shared by {s.shared_by.name}</span>{" "}
+              {c.can_edit && (
+                <button className="link" disabled={busy} onClick={() => act(() => contractsApi.unshare(c.id, s.user.id))}>
+                  Stop sharing
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {c.can_edit &&
+        (open ? (
+          <form
+            className="row ct-share-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (userId) void act(() => contractsApi.share(c.id, userId, note.trim() || null));
+            }}
+          >
+            <select value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Colleague">
+              <option value="">Choose a colleague…</option>
+              {choices.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name} · {roleName(u.role)}
+                </option>
+              ))}
+            </select>
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why they need it (optional)" maxLength={1000} />
+            <button className="btn btn-primary" disabled={!userId || busy}>
+              Share to read
+            </button>
+            <button type="button" className="btn btn-quiet" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <p className="muted ct-wide">
+              They will see this contract's terms and dates in their Contracts &amp; deadlines, but not the matter or its documents. Only
+              the matter lead or a partner on the matter can share.
+            </p>
+          </form>
+        ) : (
+          <button className="btn btn-quiet" onClick={() => setOpen(true)}>
+            Share with a colleague…
+          </button>
+        ))}
+      {err && <ErrorNote>{err}</ErrorNote>}
+    </div>
+  );
+}
+
+/** Saved views: a named set of filters, yours or shared with the firm. Opening one only sets the filters. */
+function Views(props: {
+  page: ViewPage;
+  current: SavedView["filters"];
+  onApply: (filters: SavedView["filters"]) => void;
+}) {
+  const [rev, setRev] = useState(0);
+  const list = useLoad(() => contractsApi.views(props.page), [props.page, rev]);
+  const [chosen, setChosen] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [name, setName] = useState("");
+  const [shared, setShared] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const views = list.data ?? [];
+  const picked = views.find((v) => v.id === chosen);
+
+  async function act(fn: () => Promise<void>) {
+    setErr(null);
+    try {
+      await fn();
+      setRev((r) => r + 1);
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  }
+
+  return (
+    <div className="ct-views">
+      <select
+        aria-label="Saved views"
+        value={chosen}
+        onChange={(e) => {
+          setChosen(e.target.value);
+          const v = views.find((x) => x.id === e.target.value);
+          if (v) props.onApply(v.filters);
+        }}
+      >
+        <option value="">Saved views…</option>
+        {views.some((v) => v.mine) && (
+          <optgroup label="Yours">
+            {views.filter((v) => v.mine).map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+                {v.shared ? " (shared)" : ""}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {views.some((v) => !v.mine) && (
+          <optgroup label="Shared by colleagues">
+            {views.filter((v) => !v.mine).map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name} · {v.owner.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </select>
+      {picked?.mine && (
+        <>
+          <button
+            className="btn btn-quiet btn-small"
+            title="Save the filters shown now into this view"
+            onClick={() => act(async () => void (await contractsApi.updateView(picked.id, { filters: props.current })))}
+          >
+            Update
+          </button>
+          <button
+            className="btn btn-quiet btn-small btn-danger-text"
+            onClick={() =>
+              act(async () => {
+                await contractsApi.deleteView(picked.id);
+                setChosen("");
+              })
+            }
+          >
+            Delete
+          </button>
+        </>
+      )}
+      {saving ? (
+        <form
+          className="ct-views-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!name.trim()) return;
+            void act(async () => {
+              const v = await contractsApi.saveView({ name: name.trim(), page: props.page, filters: props.current, shared });
+              setChosen(v.id);
+              setSaving(false);
+              setName("");
+              setShared(false);
+            });
+          }}
+        >
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Name this view" maxLength={100} />
+          <label className="check">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} /> Share with the firm
+          </label>
+          <button className="btn btn-primary btn-small" disabled={!name.trim()}>
+            Save
+          </button>
+          <button type="button" className="btn btn-quiet btn-small" onClick={() => setSaving(false)}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <button className="btn btn-quiet btn-small" onClick={() => setSaving(true)}>
+          Save view…
+        </button>
+      )}
+      {err && <span className="ct-flag">{err}</span>}
+    </div>
   );
 }

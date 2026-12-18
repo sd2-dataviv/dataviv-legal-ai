@@ -26,20 +26,16 @@ const MATCH_TEXT: Record<SearchHit["match"], string> = {
 
 function StatusLine({ status }: { status: SearchStatus | null }) {
   if (!status) return null;
-  if (!status.enabled)
-    return <p className="search-status">Semantic search is off: results are exact-word matches.</p>;
+  if (!status.enabled) return <p className="search-status">Search matches exact words. Search by meaning is not set up.</p>;
   if (status.reachable === false)
     return (
       <p className="search-status is-warn">
-        Semantic search is configured but unreachable ({status.error}). Results fall back to exact words.
+        Search by meaning is unavailable right now, so results match exact words only.
       </p>
     );
-  return (
-    <p className="search-status">
-      Meaning by <b>{status.model}</b> · {status.vectors ?? 0} passages indexed
-      {status.pending_passages ? ` · ${status.pending_passages} waiting (run scripts/reindex_vectors.py)` : ""}
-    </p>
-  );
+  if (status.pending_passages)
+    return <p className="search-status">Some recently added documents can be found by exact words only, until they finish indexing.</p>;
+  return null;
 }
 
 export function SearchTab(props: {

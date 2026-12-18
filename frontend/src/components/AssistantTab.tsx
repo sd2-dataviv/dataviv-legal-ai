@@ -378,9 +378,11 @@ function Answer({
           )}
           <span className="toolbar-gap" />
           {m.model && (
-            <span className="ans-meta">
-              {m.model} · {(m.input_tokens ?? 0).toLocaleString("en-GB")} in / {(m.output_tokens ?? 0).toLocaleString("en-GB")}{" "}
-              out · {((m.latency_ms ?? 0) / 1000).toFixed(1)} s · ${(m.cost_usd ?? 0).toFixed(4)}
+            <span
+              className="ans-meta"
+              title={`${m.model} · ${((m.input_tokens ?? 0) + (m.output_tokens ?? 0)).toLocaleString("en-GB")} tokens · ${(m.cost_usd ?? 0).toFixed(4)}`}
+            >
+              Answered in {((m.latency_ms ?? 0) / 1000).toFixed(1)} s
             </span>
           )}
           {m.id && (
@@ -507,8 +509,8 @@ function Composer(props: {
       </div>
       {props.backend === "fake" && (
         <p className="note">
-          The API is using the offline test model, which only quotes passages. Set DATAVIV_LLM_BACKEND=instaviv
-          (or ollama, or groq) in backend\.env and restart to use a real model.
+          No language model is connected yet, so answers only quote the matching passages. Ask your administrator to
+          connect one.
         </p>
       )}
       {props.modelsError && <ErrorNote>{props.modelsError}</ErrorNote>}

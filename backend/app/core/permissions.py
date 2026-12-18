@@ -12,12 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import audit
 from app.core.errors import Forbidden, NotFound
 from app.core.security import Principal
-from app.modules.matters.models import EthicalWall, MatterMember
+from app.modules.matters.models import EthicalWall, Matter, MatterMember
 
 # Matter roles that may manage membership and approve gated actions
 MANAGER_ROLES = frozenset({"lead", "partner"})
 # Matter roles that may change matter work product (drafts, review tables); viewers only read and comment
 EDIT_ROLES = frozenset({"lead", "partner", "member"})
+# The role a firm admin has on the contract register of a matter they are not a member of: read only
+REGISTER_ADMIN = "firm_admin"
 
 
 async def accessible_matter_ids(db: AsyncSession, principal: Principal) -> set[uuid.UUID]:
@@ -74,3 +76,44 @@ async def require_matter_manager(db: AsyncSession, principal: Principal, matter_
     role = await require_matter_access(db, principal, matter_id)
     if role not in MANAGER_ROLES:
         raise Forbidden("Only the matter lead or a partner on the matter can do this")
+
+
+# --------------------------------------------------------------------------- contract register
+# The one exception to "admins get no implicit content access": the firm's contract register (Step 10).
+# Firm admins read every matter's contracts and deadlines, read only, unless walled from the matter. They
+# still cannot open the matter, its documents, drafts or anything else without being added to it.
+
+
+async def register_roles(db: AsyncSession, principal: Principal) -> dict[uuid.UUID, str]:
+    """Matters whose contracts and deadlines the principal reads, with their role (REGISTER_ADMIN when not a member)."""
+    roles = await matter_roles(db, principal)
+    if principal.is_admin:
+        walled = select(EthicalWall.matter_id).where(EthicalWall.user_id == principal.user_id)
+        everything = select(Matter.id).where(Matter.firm_id == principal.firm_id)
+        for mid in (await db.scalars(everything.except_(walled))).all():
+            roles.setdefault(mid, REGISTER_ADMIN)
+    return roles
+
+
+async def register_role(db: AsyncSession, principal: Principal, matter_id: uuid.UUID) -> str | None:
+    """The principal's role on a matter's contract register (REGISTER_ADMIN for an admin off it), or None."""
+    role = await matter_role(db, principal, matter_id)
+    if role is not None or not principal.is_admin:
+        return role
+    walled = await db.scalar(
+        select(EthicalWall.id).where(
+            EthicalWall.user_id == principal.user_id, EthicalWall.matter_id == matter_id
+        )
+    )
+    if walled or not await db.scalar(select(Matter.id).where(Matter.id == matter_id)):
+        return None
+    return REGISTER_ADMIN
+
+
+async def require_register_access(db: AsyncSession, principal: Principal, matter_id: uuid.UUID) -> str:
+    """register_role, or NotFound (audited like any denial)."""
+    role = await register_role(db, principal, matter_id)
+    if role is None:
+        await audit.record_isolated(principal, "matter.access_denied", "matter", matter_id, matter_id)
+        raise NotFound("Matter not found")
+    return role

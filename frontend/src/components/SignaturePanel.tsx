@@ -13,6 +13,7 @@ import {
 import { useLoad } from "../hooks";
 import type { Selection } from "./Inspector";
 import { ErrorNote } from "./ui";
+import { roleName } from "./UserMenu";
 
 const SIGNATURE: Record<SignatureRequest["status"], string> = {
   sent: "Out for signature",
@@ -190,7 +191,7 @@ function SendForm(props: { d: DraftDetail; who: Identity; onDone: () => void }) 
             <option value="">+ Add a colleague…</option>
             {users.data.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.name} ({u.role})
+                {u.name} ({roleName(u.role)})
               </option>
             ))}
           </select>

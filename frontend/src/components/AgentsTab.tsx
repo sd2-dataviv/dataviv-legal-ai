@@ -364,8 +364,8 @@ function AgentRun(props: {
               <strong>{TOOL_TEXT[s.tool] ?? s.tool}</strong>
               <span className={`tl-status st-${STEP_CLASS[s.status]}`}>{STEP_TEXT[s.status]}</span>
               {s.model && (
-                <span className="muted tl-cost">
-                  {s.input_tokens + s.output_tokens} tokens · {money(s.cost_usd)}
+                <span className="muted tl-cost" title={`${s.model} · ${s.input_tokens + s.output_tokens} tokens`}>
+                  {money(s.cost_usd)}
                 </span>
               )}
             </div>

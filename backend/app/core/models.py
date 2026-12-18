@@ -28,6 +28,7 @@ class User(TenantMixin, CreatedAtMixin, Base):
     name: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(String)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    platform_id: Mapped[str | None] = mapped_column(Text)  # the hosting platform's user id ("sub")
 
 
 class Job(TenantMixin, CreatedAtMixin, Base):

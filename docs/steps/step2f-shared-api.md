@@ -11,14 +11,15 @@ for signature is shared.
 ## Who the caller is (`backend/app/core/platform.py`, `app/api/deps.py`)
 1. `X-Wfh-User` — added by the platform to calls from other apps / agents: HS256 JWT, issuer `workflowhub`,
    audience `WFH_APP_API_AUDIENCE`, signed with `WFH_APP_API_SECRET` (the platform sets both). Forged → 401.
-2. Our own bearer token (console, dev identities, OIDC) — unchanged.
+2. A bearer token: the person's platform token when platform sign-in is on (Step 8), otherwise our own (dev
+   identities, OIDC).
 3. `X-Auth-Token` — a person's platform token (scripts, Postman), checked with `WFH_AUTH_SERVICE_URL/tokens/details`,
    cached 60 s.
 
-The caller becomes the **Dataviv user with the same e-mail** (`platform_user_by_email()`, migration 0011, a
-SECURITY DEFINER lookup like `esign_request_firm`), inside that user's firm and role, so RLS, matter membership
-and ethical walls apply. An e-mail in two firms → 403 (ambiguous). No Dataviv account → 403, except in dev/test
-where `DATAVIV_PLATFORM_FALLBACK_EMAIL` (platform compose default: the demo partner) is used instead.
+The caller becomes **their own Dataviv user**, known by the platform's user id, inside that user's firm and role,
+so RLS, matter membership and ethical walls apply. How that user is found, linked or created is described in
+[Step 8](step8-platform-sign-in.md). Without platform sign-in, a caller with no account is refused (403), except in
+dev/test where `DATAVIV_PLATFORM_FALLBACK_EMAIL` names a demo user to act as.
 
 ## After upload
 App → Sharing → Agent access (MCP) → **Expose to agents** (off = every call refused). The API tab then lists each

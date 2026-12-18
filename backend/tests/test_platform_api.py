@@ -2,7 +2,7 @@
 
 The platform signs X-Wfh-User (HS256, issuer "workflowhub"); a script may send the person's platform token as
 X-Auth-Token instead, which the platform's auth service vouches for (mocked here). Either way the caller acts
-as the Dataviv user with the same e-mail, inside that user's firm, so RLS and matter access still apply.
+as their own Dataviv user (linked by e-mail on first sight), inside that user's firm, so RLS and matter access still apply.
 """
 
 import time
@@ -38,12 +38,17 @@ def shared_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     platform._cache.clear()
 
 
+def sub_for(email: str) -> str:
+    """The platform's id for a person: the same one however they reach us."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, email.lower()))
+
+
 def wfh_user(
     email: str, *, secret: str = SECRET, issuer: str = "workflowhub", audience: str = AUDIENCE
 ) -> dict[str, str]:
     now = int(time.time())
     claims = {
-        "sub": "42",
+        "sub": sub_for(email),
         "email": email,
         "name": "Caller",
         "iss": issuer,
@@ -144,7 +149,8 @@ async def test_a_platform_token_is_checked_with_the_platform_auth_service(
         calls.append(str(request.url))
         if request.headers.get("X-Auth-Token") == "good-platform-token":
             return httpx.Response(
-                200, json={"sub": "7", "email": "partner@sharma.in", "full_name": "Partner"}
+                200,
+                json={"sub": sub_for("partner@sharma.in"), "email": "partner@sharma.in", "full_name": "P"},
             )
         return httpx.Response(401, json={"detail": "expired"})
 

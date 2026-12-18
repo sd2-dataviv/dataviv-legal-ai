@@ -1,0 +1,760 @@
+"""Contract register and deadlines (CTR-01..CTR-08). No HTTP here.
+
+Both belong to a matter and follow its permissions: members read, lead/partner/member roles change, others
+get 404. The firm-wide lists are the same rows over every matter the caller can open, nothing more.
+
+A contract's end date and last day to give notice are deadlines kept in step with the contract (sync.py);
+they are changed on the contract, not on the deadline.
+"""
+
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, Literal, cast
+
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import audit
+from app.core.config import get_settings
+from app.core.errors import Conflict, Forbidden, NotFound, Unprocessable
+from app.core.models import Job, User
+from app.core.permissions import EDIT_ROLES, matter_roles, require_matter_access, user_matter_role
+from app.core.security import Principal
+from app.modules.contracts.calendar import build_ics
+from app.modules.contracts.dates import State, contract_state, today
+from app.modules.contracts.models import Contract, Deadline, DeadlineScan
+from app.modules.contracts.schemas import (
+    ContractCreate,
+    ContractDetail,
+    ContractOut,
+    ContractPatch,
+    DeadlineCreate,
+    DeadlineOut,
+    DeadlinePatch,
+    Evidence,
+    Kind,
+    NoticeUnit,
+    Person,
+    Renewal,
+    ScanIn,
+    ScanJob,
+    ScanProblem,
+    ScanStatus,
+    Status,
+    Summary,
+    Urgency,
+)
+from app.modules.contracts.sync import REMIND_DAYS, needed_notice, sync_contract_deadlines
+from app.modules.matters.models import Matter
+from app.modules.review.xlsx import build_xlsx
+from app.modules.vault.models import Chunk, Document
+
+JOB_KIND = "deadline_scan"
+ACTIVE = ("queued", "running")
+READABLE = ("indexed", "partial")
+# Contract columns → the evidence entry that backs them
+EVIDENCE_KEY = {"notice_count": "notice", "notice_unit": "notice"}
+READ_FIELDS = (
+    "parties",
+    "value",
+    "effective_date",
+    "expiry_date",
+    "term",
+    "renewal",
+    "notice_count",
+    "notice_unit",
+)
+RENEWAL_LABEL = {"auto": "Automatic", "option": "By agreement", "none": "No renewal"}
+
+# --------------------------------------------------------------------------- access
+
+
+async def _roles(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None) -> dict[uuid.UUID, str]:
+    """The matters in view and the caller's role on each: one matter, or every one they can open."""
+    if matter_id is not None:
+        return {matter_id: await require_matter_access(db, p, matter_id)}
+    return await matter_roles(db, p)
+
+
+async def _edit_matter(db: AsyncSession, p: Principal, matter_id: uuid.UUID) -> None:
+    if await require_matter_access(db, p, matter_id) not in EDIT_ROLES:
+        raise Forbidden("Viewers on this matter can read contracts and deadlines, but not change them")
+
+
+async def _contract(
+    db: AsyncSession, p: Principal, contract_id: uuid.UUID, *, edit: bool = False
+) -> Contract:
+    c = await db.get(Contract, contract_id)
+    if c is None or c.deleted_at is not None:
+        raise NotFound("Contract not found")
+    try:
+        await (_edit_matter if edit else require_matter_access)(db, p, c.matter_id)
+    except NotFound:
+        raise NotFound("Contract not found") from None
+    return c
+
+
+async def _deadline_for_edit(db: AsyncSession, p: Principal, deadline_id: uuid.UUID) -> Deadline:
+    d = await db.get(Deadline, deadline_id)
+    if d is None:
+        raise NotFound("Deadline not found")
+    try:
+        await _edit_matter(db, p, d.matter_id)
+    except NotFound:
+        raise NotFound("Deadline not found") from None
+    return d
+
+
+async def _names(db: AsyncSession, ids: set[uuid.UUID | None]) -> dict[uuid.UUID, str]:
+    real = [i for i in ids if i]
+    if not real:
+        return {}
+    return {r[0]: r[1] for r in (await db.execute(select(User.id, User.name).where(User.id.in_(real)))).all()}
+
+
+def _person(uid: uuid.UUID | None, names: dict[uuid.UUID, str]) -> Person | None:
+    return Person(id=uid, name=names.get(uid, "Unknown user")) if uid else None
+
+
+async def _matter_document(db: AsyncSession, matter_id: uuid.UUID, document_id: uuid.UUID) -> Document:
+    doc = await db.get(Document, document_id)
+    if doc is None or doc.matter_id != matter_id or doc.deleted_at is not None:
+        raise NotFound("That document is not in this matter")
+    return doc
+
+
+# --------------------------------------------------------------------------- output
+
+
+def _state(c: Contract) -> State:
+    return contract_state(
+        c.expiry_date, c.renewal, c.terminated_on, today(), get_settings().contract_expiring_days
+    )
+
+
+async def _contracts_out(
+    db: AsyncSession, roles: dict[uuid.UUID, str], stmt: Select[Any]
+) -> list[ContractOut]:
+    rows: list[tuple[Contract, str, str | None]] = [(r[0], r[1], r[2]) for r in await db.execute(stmt)]
+    names = await _names(db, {c.confirmed_by for c, _, _ in rows})
+    cited = {
+        uuid.UUID(e["chunk_id"])
+        for c, _, _ in rows
+        for e in (c.evidence or {}).values()
+        if e and e.get("chunk_id")
+    }
+    # Passages are replaced when a document is uploaded again: only link to those that still exist
+    live = set((await db.scalars(select(Chunk.id).where(Chunk.id.in_(cited)))).all()) if cited else set()
+    out = []
+    for c, matter_title, document_title in rows:
+        evidence = {}
+        for k, e in (c.evidence or {}).items():
+            item = Evidence.model_validate(e)
+            if item.chunk_id not in live:
+                item.chunk_id = None
+            evidence[k] = item
+        out.append(
+            ContractOut(
+                id=c.id,
+                matter_id=c.matter_id,
+                matter_title=matter_title,
+                document_id=c.document_id if document_title else None,
+                document_title=document_title,
+                title=c.title,
+                parties=c.parties,
+                value=c.value,
+                effective_date=c.effective_date,
+                expiry_date=c.expiry_date,
+                term=c.term,
+                renewal=cast(Renewal | None, c.renewal),
+                notice_count=c.notice_count,
+                notice_unit=cast(NoticeUnit | None, c.notice_unit),
+                notice_deadline=None if c.terminated_on else needed_notice(c),
+                terminated_on=c.terminated_on,
+                notes=c.notes,
+                state=_state(c),
+                days_left=(c.expiry_date - today()).days if c.expiry_date else None,
+                evidence=evidence,
+                confirmed_by=_person(c.confirmed_by, names),
+                confirmed_at=c.confirmed_at,
+                updated_at=c.updated_at,
+                can_edit=roles.get(c.matter_id) in EDIT_ROLES,
+            )
+        )
+    return out
+
+
+def _contract_query() -> Select[Any]:
+    return cast(
+        "Select[Any]",
+        select(Contract, Matter.title, Document.title)
+        .join(Matter, Matter.id == Contract.matter_id)
+        .outerjoin(Document, (Document.id == Contract.document_id) & Document.deleted_at.is_(None))
+        .where(Contract.deleted_at.is_(None)),
+    )
+
+
+def _urgency(d: Deadline, now: date) -> Urgency:
+    if d.status != "open":
+        return "closed"
+    left = (d.due_date - now).days
+    return "overdue" if left < 0 else "soon" if left <= d.remind_days else "later"
+
+
+async def _deadlines_out(db: AsyncSession, roles: dict[uuid.UUID, str], *where: Any) -> list[DeadlineOut]:
+    rows = (
+        await db.execute(
+            select(Deadline, Matter.title, Document.title, Contract.title)
+            .join(Matter, Matter.id == Deadline.matter_id)
+            .outerjoin(Document, (Document.id == Deadline.document_id) & Document.deleted_at.is_(None))
+            .outerjoin(Contract, (Contract.id == Deadline.contract_id) & Contract.deleted_at.is_(None))
+            .where(Deadline.matter_id.in_(list(roles)), *where)
+            .order_by(Deadline.due_date, Deadline.created_at)
+        )
+    ).all()
+    names = await _names(db, {x for d, _, _, _ in rows for x in (d.assigned_to, d.confirmed_by, d.closed_by)})
+    now = today()
+    return [
+        DeadlineOut(
+            id=d.id,
+            matter_id=d.matter_id,
+            matter_title=matter_title,
+            contract_id=d.contract_id if contract_title else None,
+            contract_title=contract_title,
+            document_id=d.document_id if document_title else None,
+            document_title=document_title,
+            kind=cast(Kind, d.kind),
+            title=d.title,
+            due_date=d.due_date,
+            days_left=(d.due_date - now).days,
+            urgency=_urgency(d, now),
+            remind_days=d.remind_days,
+            notes=d.notes,
+            source=cast(Literal["person", "document", "contract"], d.source),
+            status=cast(Status, d.status),
+            assigned_to=_person(d.assigned_to, names),
+            quote=d.quote,
+            chunk_id=d.chunk_id,
+            page_from=d.page_from,
+            page_to=d.page_to,
+            verified=d.verified,
+            flag=d.flag,
+            confirmed_by=_person(d.confirmed_by, names),
+            closed_by=_person(d.closed_by, names),
+            closed_at=d.closed_at,
+            can_edit=roles.get(d.matter_id) in EDIT_ROLES,
+        )
+        for d, matter_title, document_title, contract_title in rows
+    ]
+
+
+# --------------------------------------------------------------------------- contracts
+
+
+async def list_contracts(
+    db: AsyncSession, p: Principal, matter_id: uuid.UUID | None, state: State | None, q: str | None
+) -> list[ContractOut]:
+    """Soonest end first; contracts without an end date last."""
+    roles = await _roles(db, p, matter_id)
+    if not roles:
+        return []
+    stmt = _contract_query().where(Contract.matter_id.in_(list(roles)))
+    if q and q.strip():
+        stmt = stmt.where(
+            or_(
+                *(
+                    col.icontains(q.strip(), autoescape=True)
+                    for col in (Contract.title, Contract.parties, Contract.notes, Matter.title)
+                )
+            )
+        )
+    out = await _contracts_out(
+        db, roles, stmt.order_by(Contract.expiry_date.asc().nulls_last(), Contract.title)
+    )
+    return [c for c in out if state is None or c.state == state]
+
+
+async def contract_detail(db: AsyncSession, p: Principal, contract_id: uuid.UUID) -> ContractDetail:
+    c = await _contract(db, p, contract_id)
+    roles = await _roles(db, p, c.matter_id)
+    [out] = await _contracts_out(db, roles, _contract_query().where(Contract.id == c.id))
+    rows = await _deadlines_out(db, roles, Deadline.contract_id == c.id)
+    return ContractDetail(**out.model_dump(), deadlines=rows)
+
+
+def _check(c: Contract) -> None:
+    if (c.notice_count is None) != (c.notice_unit is None):
+        raise Unprocessable("Give the notice period as a number and a unit (days or months)")
+    if c.effective_date and c.expiry_date and c.expiry_date < c.effective_date:
+        raise Unprocessable("The contract cannot end before it starts")
+
+
+def _apply(c: Contract, fields: dict[str, Any]) -> list[str]:
+    """Set what a person sent; mark read fields as theirs, so no later reading overwrites them."""
+    evidence = dict(c.evidence or {})
+    changed = []
+    for name, value in fields.items():
+        if isinstance(value, str):
+            value = value.strip() or None
+        if getattr(c, name) == value:
+            continue
+        setattr(c, name, value)
+        changed.append(name)
+        if name in READ_FIELDS:
+            key = EVIDENCE_KEY.get(name, name)
+            evidence[key] = {**(evidence.get(key) or {}), "edited": True, "conflict": None}
+    c.evidence = evidence
+    return changed
+
+
+async def create_contract(
+    db: AsyncSession, p: Principal, matter_id: uuid.UUID, body: ContractCreate
+) -> ContractDetail:
+    await _edit_matter(db, p, matter_id)
+    if body.document_id is not None:
+        await _matter_document(db, matter_id, body.document_id)
+        if await db.scalar(
+            select(Contract.id).where(Contract.document_id == body.document_id, Contract.deleted_at.is_(None))
+        ):
+            raise Conflict("That document is already in the contract register")
+    now = datetime.now(UTC)
+    c = Contract(
+        firm_id=p.firm_id,
+        matter_id=matter_id,
+        document_id=body.document_id,
+        title=body.title.strip() or "Contract",
+        evidence={},
+        confirmed_by=p.user_id,  # typed in by a person
+        confirmed_at=now,
+        created_by=p.user_id,
+        updated_at=now,
+    )
+    _apply(c, body.model_dump(exclude={"title", "document_id"}, exclude_none=True))
+    _check(c)
+    db.add(c)
+    await db.flush()
+    await sync_contract_deadlines(db, c, p.user_id)
+    await audit.record(
+        db, p, "contract.create", "contract", c.id, matter_id, {"title": c.title, "expiry": c.expiry_date}
+    )
+    return await contract_detail(db, p, c.id)
+
+
+async def patch_contract(
+    db: AsyncSession, p: Principal, contract_id: uuid.UUID, body: ContractPatch
+) -> ContractDetail:
+    c = await _contract(db, p, contract_id, edit=True)
+    fields = body.model_dump(exclude_unset=True)
+    if "title" in fields and not (fields["title"] or "").strip():
+        raise Unprocessable("A contract needs a title")
+    before = {k: getattr(c, k) for k in fields}
+    changed = _apply(c, fields)
+    _check(c)
+    if changed:
+        c.updated_at = datetime.now(UTC)
+        await db.flush()
+        await sync_contract_deadlines(db, c, p.user_id)
+        dates = {
+            k: [before[k], getattr(c, k)]
+            for k in changed
+            if k in ("effective_date", "expiry_date", "terminated_on", "notice_count", "notice_unit")
+        }
+        await audit.record(
+            db, p, "contract.update", "contract", c.id, c.matter_id, {"fields": changed, "changes": dates}
+        )
+    return await contract_detail(db, p, contract_id)
+
+
+async def confirm_contract(db: AsyncSession, p: Principal, contract_id: uuid.UUID) -> ContractDetail:
+    """A person has checked the terms against the document; its two own deadlines count as checked too."""
+    c = await _contract(db, p, contract_id, edit=True)
+    c.confirmed_by, c.confirmed_at = p.user_id, datetime.now(UTC)
+    c.updated_at = c.confirmed_at
+    await sync_contract_deadlines(db, c, p.user_id)
+    await audit.record(
+        db,
+        p,
+        "contract.confirm",
+        "contract",
+        c.id,
+        c.matter_id,
+        {"expiry": c.expiry_date, "notice_count": c.notice_count, "notice_unit": c.notice_unit},
+    )
+    return await contract_detail(db, p, contract_id)
+
+
+async def delete_contract(db: AsyncSession, p: Principal, contract_id: uuid.UUID) -> None:
+    """Takes it off the register and closes its own two deadlines. Other dates from the document stay."""
+    c = await _contract(db, p, contract_id, edit=True)
+    c.deleted_at = datetime.now(UTC)
+    await db.flush()
+    await sync_contract_deadlines(db, c, p.user_id)
+    await audit.record(db, p, "contract.delete", "contract", c.id, c.matter_id, {"title": c.title})
+
+
+# --------------------------------------------------------------------------- deadlines
+
+
+async def list_deadlines(
+    db: AsyncSession,
+    p: Principal,
+    *,
+    matter_id: uuid.UUID | None = None,
+    status: Status | Literal["all"] = "open",
+    within_days: int | None = None,
+    overdue: bool = False,
+    to_check: bool = False,
+    mine: bool = False,
+) -> list[DeadlineOut]:
+    """Earliest first. `within_days` keeps overdue ones: they have not stopped mattering."""
+    roles = await _roles(db, p, matter_id)
+    if not roles:
+        return []
+    where: list[Any] = []
+    if status != "all":
+        where.append(Deadline.status == status)
+    if within_days is not None:
+        where.append(Deadline.due_date <= today() + timedelta(days=within_days))
+    if overdue:
+        where.append(Deadline.due_date < today())
+    if to_check:
+        where.append(Deadline.confirmed_by.is_(None))
+    if mine:
+        where.append(Deadline.assigned_to == p.user_id)
+    return await _deadlines_out(db, roles, *where)
+
+
+async def summary(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None) -> Summary:
+    now = today()
+    roles = await _roles(db, p, matter_id)
+    matters = list(roles)
+    due = Deadline.due_date
+    counts = (
+        await db.execute(
+            select(
+                func.count().filter(due < now),
+                func.count().filter(due.between(now, now + timedelta(days=7))),
+                func.count().filter(due.between(now, now + timedelta(days=30))),
+                func.count().filter(Deadline.confirmed_by.is_(None)),
+                func.count().filter(Deadline.assigned_to == p.user_id),
+            ).where(Deadline.matter_id.in_(matters), Deadline.status == "open")
+        )
+    ).one()
+    contracts = (
+        await db.scalars(
+            select(Contract).where(Contract.matter_id.in_(matters), Contract.deleted_at.is_(None))
+        )
+    ).all()
+    return Summary(
+        today=now,
+        overdue=counts[0],
+        next_7=counts[1],
+        next_30=counts[2],
+        to_check=counts[3],
+        mine=counts[4],
+        contracts=len(contracts),
+        contracts_expiring=sum(1 for c in contracts if _state(c) in ("expiring", "check_renewal")),
+    )
+
+
+async def _check_assignee(db: AsyncSession, matter_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    if await user_matter_role(db, user_id, matter_id) is None:
+        raise Unprocessable("A deadline can only be assigned to someone on the matter")
+
+
+async def _one(db: AsyncSession, p: Principal, d: Deadline) -> DeadlineOut:
+    [out] = await _deadlines_out(db, await _roles(db, p, d.matter_id), Deadline.id == d.id)
+    return out
+
+
+async def create_deadline(
+    db: AsyncSession, p: Principal, matter_id: uuid.UUID, body: DeadlineCreate
+) -> DeadlineOut:
+    await _edit_matter(db, p, matter_id)
+    if not body.title.strip():
+        raise Unprocessable("A deadline needs a title")
+    if body.assigned_to:
+        await _check_assignee(db, matter_id, body.assigned_to)
+    if body.document_id:
+        await _matter_document(db, matter_id, body.document_id)
+    if body.contract_id and (await _contract(db, p, body.contract_id)).matter_id != matter_id:
+        raise NotFound("Contract not found")
+    now = datetime.now(UTC)
+    d = Deadline(
+        firm_id=p.firm_id,
+        matter_id=matter_id,
+        contract_id=body.contract_id,
+        document_id=body.document_id,
+        kind=body.kind,
+        title=body.title.strip(),
+        due_date=body.due_date,
+        remind_days=REMIND_DAYS[body.kind] if body.remind_days is None else body.remind_days,
+        notes=(body.notes or "").strip() or None,
+        source="person",
+        status="open",
+        assigned_to=body.assigned_to,
+        confirmed_by=p.user_id,
+        confirmed_at=now,
+        created_by=p.user_id,
+    )
+    db.add(d)
+    await db.flush()
+    await audit.record(
+        db, p, "deadline.create", "deadline", d.id, matter_id, {"title": d.title, "due_date": d.due_date}
+    )
+    return await _one(db, p, d)
+
+
+async def patch_deadline(
+    db: AsyncSession, p: Principal, deadline_id: uuid.UUID, body: DeadlinePatch
+) -> DeadlineOut:
+    d = await _deadline_for_edit(db, p, deadline_id)
+    fields = body.model_dump(exclude_unset=True)
+    if d.source == "contract" and {"title", "kind", "due_date", "confirmed"} & fields.keys():
+        raise Conflict("This date comes from the contract's terms: change or confirm it on the contract")
+    for name in ("title", "kind", "due_date", "remind_days", "status"):
+        if name in fields and (fields[name] is None or not str(fields[name]).strip()):
+            raise Unprocessable(f"{name} cannot be empty")
+    if fields.get("assigned_to"):
+        await _check_assignee(db, d.matter_id, fields["assigned_to"])
+    now = datetime.now(UTC)
+    confirmed = bool(fields.pop("confirmed", None))
+    changes: dict[str, Any] = {}
+    for name, value in fields.items():
+        if isinstance(value, str):
+            value = value.strip() or None
+        old = getattr(d, name)
+        if old != value:
+            setattr(d, name, value)
+            changes[name] = [old, value] if name in ("due_date", "status", "assigned_to", "kind") else True
+    if "status" in changes:
+        closed = d.status != "open"
+        d.closed_by, d.closed_at = (p.user_id, now) if closed else (None, None)
+    if "due_date" in changes:  # a person's date: the model's checks no longer describe it
+        d.verified, d.flag = None, None
+        confirmed = True
+    if confirmed and d.confirmed_by is None:
+        d.confirmed_by, d.confirmed_at = p.user_id, now
+        changes["confirmed"] = True
+    if changes:
+        d.updated_at = now
+        await db.flush()
+        await audit.record(db, p, "deadline.update", "deadline", d.id, d.matter_id, changes)
+    return await _one(db, p, d)
+
+
+# --------------------------------------------------------------------------- reading documents
+
+
+def _unread() -> Any:
+    """Readable documents whose current version has not been read for dates (a failed reading is unread)."""
+    return (
+        select(Document.id)
+        .outerjoin(
+            DeadlineScan,
+            (DeadlineScan.document_id == Document.id)
+            & (DeadlineScan.version_id == Document.current_version_id)
+            & (DeadlineScan.status != "failed"),
+        )
+        .where(
+            Document.deleted_at.is_(None),
+            Document.status.in_(READABLE),
+            DeadlineScan.document_id.is_(None),
+        )
+    )
+
+
+async def _last_job(db: AsyncSession, matter_id: uuid.UUID) -> Job | None:
+    return await db.scalar(
+        select(Job)
+        .where(Job.matter_id == matter_id, Job.kind == JOB_KIND)
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+
+
+async def scan_status(db: AsyncSession, p: Principal, matter_id: uuid.UUID) -> ScanStatus:
+    role = await require_matter_access(db, p, matter_id)
+    unread = list((await db.scalars(_unread().where(Document.matter_id == matter_id))).all())
+    rows = (
+        await db.execute(
+            select(DeadlineScan, Document.title)
+            .join(Document, Document.id == DeadlineScan.document_id)
+            .where(DeadlineScan.matter_id == matter_id, Document.deleted_at.is_(None))
+            .order_by(DeadlineScan.scanned_at.desc())
+        )
+    ).all()
+    job = await _last_job(db, matter_id)
+    return ScanStatus(
+        unread=len(unread),
+        read=sum(1 for s, _ in rows if s.document_id not in set(unread)),
+        job=ScanJob(
+            id=job.id,
+            status=job.status,
+            done=job.done,
+            total=job.total,
+            progress=job.progress,
+            current_step=job.current_step,
+            error=job.error,
+        )
+        if job
+        else None,
+        problems=[
+            ScanProblem(
+                document_id=s.document_id,
+                title=title,
+                status=cast(Literal["empty", "failed", "done"], s.status),
+                note=s.note,
+            )
+            for s, title in rows
+            if s.note
+        ],
+        can_edit=role in EDIT_ROLES,
+    )
+
+
+async def start_scan(db: AsyncSession, p: Principal, matter_id: uuid.UUID, body: ScanIn) -> ScanStatus:
+    await _edit_matter(db, p, matter_id)
+    last = await _last_job(db, matter_id)
+    if last is not None and last.status in ACTIVE:
+        raise Conflict("Documents in this matter are already being read for dates")
+    if body.document_ids is None:
+        docs = list(
+            (
+                await db.scalars(
+                    _unread().where(Document.matter_id == matter_id).order_by(Document.created_at)
+                )
+            ).all()
+        )
+    else:
+        docs = list(dict.fromkeys(body.document_ids))
+        for document_id in docs:
+            doc = await _matter_document(db, matter_id, document_id)
+            if doc.status not in READABLE:
+                raise Unprocessable(f"{doc.title} is not ready to read yet (status: {doc.status})")
+    if not docs:
+        raise Unprocessable("Every document in this matter has already been read for dates")
+    job = Job(
+        firm_id=p.firm_id,
+        matter_id=matter_id,
+        kind=JOB_KIND,
+        status="queued",
+        total=len(docs),
+        done=0,
+        created_by=p.user_id,
+        current_step=f"Waiting to read {len(docs)} document(s)",
+        payload={"document_ids": [str(d) for d in docs], "as_contracts": body.as_contracts, "failed": []},
+    )
+    db.add(job)
+    await db.flush()
+    await audit.record(
+        db, p, "deadline.scan", "matter", matter_id, matter_id, {"job_id": job.id, "documents": len(docs)}
+    )
+    return await scan_status(db, p, matter_id)
+
+
+# --------------------------------------------------------------------------- exports
+
+
+def _day(d: date | None) -> str:
+    return f"{d:%d %b %Y}" if d else ""
+
+
+async def export_calendar(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None, mine: bool) -> bytes:
+    rows = await list_deadlines(db, p, matter_id=matter_id, mine=mine)
+    await audit.record(
+        db,
+        p,
+        "deadline.export",
+        "matter" if matter_id else "firm",
+        matter_id,
+        matter_id,
+        {"format": "ics", "deadlines": len(rows)},
+    )
+    return build_ics(rows)
+
+
+async def export_register(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None) -> bytes:
+    contracts = await list_contracts(db, p, matter_id, None, None)
+    deadlines = await list_deadlines(db, p, matter_id=matter_id, status="all")
+    sheet1 = [
+        [
+            "Contract",
+            "Matter",
+            "Parties",
+            "Status",
+            "Starts",
+            "Ends",
+            "Renewal",
+            "Notice",
+            "Give notice by",
+            "Value",
+            "Checked by",
+            "To check",
+            "Notes",
+        ]
+    ]
+    for c in contracts:
+        doubts = [f"{k.replace('_', ' ')}: {e.conflict or e.flag}" for k, e in c.evidence.items()
+                  if e.conflict or (e.flag and not e.edited)]  # fmt: skip
+        sheet1.append(
+            [
+                c.title,
+                c.matter_title,
+                c.parties or "",
+                c.state.replace("_", " "),
+                _day(c.effective_date),
+                _day(c.expiry_date),
+                RENEWAL_LABEL.get(c.renewal or "", ""),
+                f"{c.notice_count} {c.notice_unit}" if c.notice_count else "",
+                _day(c.notice_deadline),
+                c.value or "",
+                c.confirmed_by.name if c.confirmed_by else "NOT CHECKED",
+                "; ".join(doubts),
+                c.notes or "",
+            ]
+        )
+    sheet2 = [
+        [
+            "Due",
+            "Deadline",
+            "Kind",
+            "Matter",
+            "Status",
+            "Assigned to",
+            "Checked by",
+            "Document",
+            "Page",
+            "Quote",
+        ]
+    ]
+    for d in deadlines:
+        sheet2.append(
+            [
+                _day(d.due_date),
+                d.title,
+                d.kind.replace("_", " "),
+                d.matter_title,
+                "overdue" if d.urgency == "overdue" else d.status,
+                d.assigned_to.name if d.assigned_to else "",
+                d.confirmed_by.name if d.confirmed_by else "NOT CHECKED",
+                d.document_title or "",
+                str(d.page_from or ""),
+                d.quote or "",
+            ]
+        )
+    await audit.record(
+        db,
+        p,
+        "contract.export",
+        "matter" if matter_id else "firm",
+        matter_id,
+        matter_id,
+        {"format": "xlsx", "contracts": len(contracts), "deadlines": len(deadlines)},
+    )
+    return build_xlsx(
+        [
+            ("Contracts", sheet1, [34, 30, 36, 14, 13, 13, 14, 12, 14, 24, 18, 40, 40]),
+            ("Deadlines", sheet2, [13, 44, 14, 30, 12, 18, 18, 30, 7, 60]),
+        ]
+    )

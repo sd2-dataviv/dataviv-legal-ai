@@ -12,8 +12,8 @@ entrypoint:
   port: 8010
 
 # Shared API for other apps and AI agents (after upload: Sharing -> Agent access -> Expose to agents).
-# Each call runs as the person asking: the platform signs X-Wfh-User, and the app acts as the Dataviv user
-# with the same e-mail, in that user's firm (backend/app/core/platform.py). Paths are relative to base_path.
+# Each call runs as the person asking: the platform signs X-Wfh-User, and the app acts as that person's
+# own Dataviv user, in that user's firm (backend/app/core/platform.py). Paths are relative to base_path.
 api:
   base_path: /v1
   endpoints:

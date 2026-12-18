@@ -46,6 +46,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(
                 200, json.dumps({"status": "starting"}).encode(), "application/json"
             )
+        elif path == "/api/auth/platform-config":
+            # the platform's gate may ask before the app is up: "no answer" would switch sign-in off
+            on = os.environ.get("DATAVIV_PLATFORM_SSO", "").strip().lower()
+            self._send(
+                200,
+                json.dumps({"sso_enabled": on in ("1", "true", "yes", "on")}).encode(),
+                "application/json",
+            )
         elif path.startswith(("/v1/", "/api/")):
             self._send(
                 503,

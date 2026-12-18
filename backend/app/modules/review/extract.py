@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -35,7 +35,7 @@ from app.db.session import tenant_session
 from app.modules.assistant.citations import parse_answer
 from app.modules.assistant.retrieval import query_terms
 from app.modules.review.models import ReviewCell, ReviewColumn, ReviewTable
-from app.modules.review.normalise import check, normalise_value
+from app.modules.review.normalise import check, normalise_value, quote_in
 from app.modules.vault.models import Document
 
 log = logging.getLogger("dataviv.review")
@@ -261,6 +261,15 @@ async def complete_with_retry(
     return None, "The model did not answer"  # pragma: no cover - loop always returns
 
 
+def cited_passage(quote: str, cited: Passage | None, passages: Iterable[Passage]) -> Passage | None:
+    """The passage the quote is from. Models copy the words exactly and still give the wrong passage number."""
+    if cited is not None and quote_in(quote, cited.text):
+        return cited
+    if len(quote) < 15:  # "30 days" could be from anywhere
+        return cited
+    return next((p for p in passages if quote_in(quote, p.text)), cited)
+
+
 async def ask_fields(
     policy: dict[str, Any], title: str, passages: list[Passage], fields: Sequence[Field]
 ) -> tuple[list[FieldAnswer], Completion | None, str | None]:
@@ -288,7 +297,7 @@ async def ask_fields(
             continue
         answer = str(a.get("answer") or "").strip()
         quote = str(a.get("quote") or "").strip()
-        passage = by_key.get(str(a.get("source") or "").strip())
+        passage = cited_passage(quote, by_key.get(str(a.get("source") or "").strip()), passages)
         value, value_flag = normalise_value(f.answer_type, a.get("value"), answer, list(f.choices))
         flag: str | None
         if passage is None:

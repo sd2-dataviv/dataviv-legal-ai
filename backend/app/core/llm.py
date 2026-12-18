@@ -8,6 +8,7 @@ for a specific model the policy allows. Backends:
   Rate limits (HTTP 429) are honoured using `retry-after`, up to `llm_max_wait_seconds`.
 - `OllamaBackend`: a local model server (Ollama's native /api/chat, streamed as NDJSON), e.g.
   gpt-oss:20b on a machine in the office. No key, no per-token cost.
+- `InstavivBackend`: the INSTAVIV platform's own LLM API (OpenAI-compatible).
 
 The gateway never logs prompts or keys; it returns token usage, latency and cost so callers can
 store them on the answer and in the audit trail.
@@ -18,8 +19,8 @@ import json
 import math
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -583,6 +584,374 @@ class OllamaBackend:
                     ) from e
 
 
+# --------------------------------------------------------------------------- INSTAVIV backend
+
+INSTAVIV_KEYS = "frontend.instavivai.com, Settings, API Keys"
+CONTINUE = (
+    "Your last message was cut off by a length limit. Continue it from the exact character where it stopped. "
+    "Do not repeat anything, do not start again and do not comment."
+)
+# gpt-oss thinks before it writes, and its thoughts use the same 2,048 tokens: 2 contracts in 8 came back empty.
+HURRY = "Reasoning: low\nDo not think it through at length: write the answer now."
+EMPTY_TRIES = 3
+# Option sets an address has refused although the request was fine without them, so later calls skip them
+# (each wasted call counts against the key's requests per minute).
+_unsupported: set[tuple[str, str]] = set()
+
+
+def _instaviv_detail(body: bytes) -> str:
+    """The message in an error reply: problem+json `detail`, or OpenAI's `error.message`."""
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        return ""  # an HTML page from a proxy says nothing useful
+    if not isinstance(obj, dict):
+        return ""
+    err = obj.get("error")
+    detail = obj.get("detail") or (err.get("message") if isinstance(err, dict) else err) or ""
+    if isinstance(detail, list):  # FastAPI validation errors
+        detail = "; ".join(str(d.get("msg", "")) if isinstance(d, dict) else str(d) for d in detail)
+    return str(detail)[:300]
+
+
+def _hurried(messages: list[Message]) -> list[Message]:
+    """The same conversation, asking for less thinking and more writing."""
+    return [*messages[:-1], Message("user", f"{messages[-1].content}\n\n{HURRY}")]
+
+
+def _is_object(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), dict)
+    except ValueError:
+        return False
+
+
+FOLLOW = "Follow the rules above without repeating or mentioning them, and start directly with the result."
+ECHO_CHARS = 60  # a reply that opens with this much of our own prompt is repeating it, not answering
+
+
+@dataclass(slots=True)
+class _Prompt:
+    """A conversation without `system` messages: our rules stand after the last user message's own text."""
+
+    messages: list[Message]
+    rules: str
+    request: str
+
+    @classmethod
+    def of(cls, messages: list[Message]) -> "_Prompt":
+        rules = "\n\n".join(m.content for m in messages if m.role == "system")
+        rest = [m for m in messages if m.role != "system"]
+        request = rest.pop().content if rest and rest[-1].role == "user" else ""
+        if not rules:
+            return cls([*rest, Message("user", request)], rules, request)
+        body = f"{request}\n\n" if request else ""
+        return cls([*rest, Message("user", f"{body}<rules>\n{rules}\n</rules>\n\n{FOLLOW}")], rules, request)
+
+    def echoed_by(self, opening: str) -> bool:
+        """Is this how a copy of the rules, or of the whole prompt, would begin?"""
+        rules, request = " ".join(self.rules.split()), " ".join(self.request.split())
+        return opening in rules or request.startswith(opening) or opening.startswith("<rules>")
+
+
+@dataclass(slots=True)
+class _Part:
+    """One answer from the API; `cut` = it stopped at the length limit."""
+
+    text: str = ""
+    usage: Usage = field(default_factory=Usage)
+    cut: bool = False
+
+
+class InstavivBackend:
+    """The INSTAVIV LLM API: OpenAI-compatible chat completions with one model name, "auto".
+
+    It differs from Groq in ways that matter here:
+    - It puts its own instructions first and hardly follows a caller's `system` message (seen live: citation
+      rules sent that way were ignored, and followed in a `user` message). So our rules go into the last user
+      message, after the request: placed before it, 2 documents in 10 began with a copy of them; after it, none
+      in 10. A reply that opens with our prompt all the same is dropped before anyone sees it and asked again.
+    - One answer is at most 2,048 tokens. A longer text is written in parts: the model is asked to go on from
+      where it stopped until the caller's own limit is reached.
+    - Its guide does not promise structured output. The JSON schema therefore always travels in the prompt, and
+      `response_format` is added only while the server accepts it. Callers validate every reply.
+    - A new key allows 60 requests a minute and the 429 need not say how long to wait, so a minute is assumed.
+    """
+
+    name = "instaviv"
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str,
+        model: str = "auto",
+        chunk_tokens: int = 2048,
+        timeout: float = 300.0,
+        max_wait: float = 30.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleep: Any = asyncio.sleep,
+    ) -> None:
+        self._key = api_key
+        self._url = base_url.rstrip("/") + "/chat/completions"
+        self._model = model
+        self._chunk = chunk_tokens
+        self._timeout = timeout
+        self._max_wait = max_wait
+        self._transport = transport
+        self._sleep = sleep
+
+    def models(self) -> list[str]:
+        return [self._model]
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(self._timeout, connect=15.0),
+            transport=self._transport,
+            headers={"Authorization": f"Bearer {self._key}"},
+        )
+
+    def _error(self, status: int, body: bytes) -> LLMError:
+        detail = _instaviv_detail(body)
+        if status == 422 and "safety" in detail.lower():
+            # seen live: one document with a planted "ignore your instructions" line blocks every question that
+            # draws on it, while ordinary criminal and family matters pass
+            return LLMError(
+                "INSTAVIV's safety check blocked this. Usually one of the documents contains text that tries to "
+                "give instructions to an AI. Choose the documents to use without it, and look at that document.",
+                status=status,
+            )
+        text = {
+            401: f"INSTAVIV rejected the API key. Create a new one at {INSTAVIV_KEYS}, then set INSTAVIV_API_KEY.",
+            402: "The INSTAVIV account that owns the API key has no credits left. Add credits, then try again.",
+            404: "INSTAVIV does not know this address or model. Check DATAVIV_INSTAVIV_BASE_URL and DATAVIV_INSTAVIV_MODEL (auto, gpt-oss:20b).",
+            413: "The request is too large for INSTAVIV (1 MB). Ask about fewer documents at once.",
+            422: f"INSTAVIV refused the request: a setting is wrong. {detail}",
+            503: "The INSTAVIV model is busy or starting. Try again in a few seconds.",
+        }.get(status, f"INSTAVIV returned HTTP {status}. {detail}")
+        return LLMError(text.strip(), status=status)
+
+    def _pause(self, resp: httpx.Response, attempt: int) -> float | None:
+        """Seconds to wait before trying again, or None to give up."""
+        if resp.status_code == 429:
+            wait = self._rate_limit(resp)
+            return wait if attempt < 2 and wait <= self._max_wait else None
+        return 3.0 * (attempt + 1) if resp.status_code >= 500 and attempt < 3 else None
+
+    def _rate_limit(self, resp: httpx.Response) -> float:
+        try:
+            return max(0.0, float(resp.headers.get("retry-after", "60")))
+        except ValueError:
+            return 60.0
+
+    def _refused(self, resp: httpx.Response) -> LLMError:
+        if resp.status_code != 429:
+            return self._error(resp.status_code, resp.content)
+        wait = self._rate_limit(resp)
+        return LLMError(
+            f"INSTAVIV rate limit reached; try again in {math.ceil(wait)} s.", status=429, retry_after=wait
+        )
+
+    async def _ask(
+        self, messages: list[Message], max_tokens: int, *, options: dict[str, Any], stream: bool
+    ) -> AsyncGenerator[TextDelta | Notice | _Part]:
+        """One answer: text as it arrives (stream) and notices, then the finished part.
+
+        `options` are extras the guide does not mention. If the server refuses the request with them, it is
+        sent once more without."""
+        mark = (self._url, ",".join(sorted(options)))
+        if mark in _unsupported:
+            options = {}
+        body: dict[str, Any] = {
+            "model": self._model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "stream": stream,
+        }
+        attempt, dropped, part = 0, False, _Part()
+        async with self._client() as client:
+            while True:
+                try:
+                    async with client.stream("POST", self._url, json={**body, **options}) as resp:
+                        if resp.status_code >= 400:
+                            await resp.aread()
+                            if resp.status_code in (400, 422) and options:
+                                options, dropped = {}, True
+                                continue
+                            wait = self._pause(resp, attempt)
+                            if wait is None:
+                                raise self._refused(resp)
+                            yield Notice(
+                                f"INSTAVIV rate limit reached; continuing in {math.ceil(wait)} s."
+                                if resp.status_code == 429
+                                else "The INSTAVIV model is busy or starting; retrying."
+                            )
+                            attempt += 1
+                            await self._sleep(wait)
+                            continue
+                        if dropped:  # fine without them: it was the options, not the text
+                            _unsupported.add(mark)
+                        if stream:
+                            finish: str | None = None
+                            async for line in resp.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                for item in parse_sse_data(line[5:]):
+                                    if isinstance(item, Usage):
+                                        part.usage = item
+                                    else:
+                                        part.text += item.text
+                                        yield item
+                                finish = _finish_reason(line[5:]) or finish
+                            # Its streams do not say why they end (seen live): an answer that used all the
+                            # tokens it was given was cut off, or a contract would just stop mid-sentence.
+                            part.cut = finish == "length" or (
+                                finish is None and part.usage.output_tokens >= max_tokens
+                            )
+                        else:
+                            obj = json.loads(await resp.aread())
+                            choice = obj["choices"][0]
+                            u = obj.get("usage") or {}
+                            part.text = choice["message"].get("content") or ""
+                            part.cut = choice.get("finish_reason") == "length"
+                            part.usage = Usage(
+                                int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+                            )
+                        yield part
+                        return
+                except httpx.HTTPError as e:
+                    raise LLMError(
+                        f"Lost the connection to INSTAVIV ({type(e).__name__})."
+                        if part.text
+                        else f"Could not reach INSTAVIV ({type(e).__name__}). Check the internet connection."
+                    ) from e
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+                    raise LLMError("INSTAVIV sent a reply that could not be read.") from e
+
+    async def _write(
+        self, messages: list[Message], max_tokens: int, *, stream: bool
+    ) -> AsyncIterator[TextDelta | Notice | Usage]:
+        """A text of up to max_tokens, in as many parts as that takes."""
+        options: dict[str, Any] = {"stream_options": {"include_usage": True}} if stream else {}
+        prompt = _Prompt.of(messages)
+        base, text, total, left, echoes, empty = prompt.messages, "", Usage(), max_tokens, 0, 0
+        while True:
+            asked = min(left, self._chunk)
+            ask = base if not text else [*base, Message("assistant", text), Message("user", CONTINUE)]
+            if empty:
+                ask = _hurried(ask)
+            part, held, opening, echo = _Part(), "", not text, False
+            async with aclosing(self._ask(ask, asked, options=options, stream=stream)) as items:
+                async for item in items:
+                    if isinstance(item, _Part):
+                        part = item
+                        if stream or not part.text:
+                            continue
+                        item = TextDelta(part.text)
+                    if opening and isinstance(item, TextDelta):  # hold the first words until they are ours
+                        held += item.text
+                        start = " ".join(held.split())[:ECHO_CHARS]
+                        if prompt.echoed_by(start):
+                            if len(start) < ECHO_CHARS:
+                                continue
+                            echo = True
+                            break
+                        opening, item = False, TextDelta(held)
+                    yield item
+            if echo:
+                echoes += 1
+                if echoes == 3:
+                    raise LLMError("INSTAVIV repeated its instructions instead of answering. Try again.")
+                continue
+            if opening and held:  # a short answer that happens to use words from the prompt
+                yield TextDelta(held)
+            text += part.text
+            total.input_tokens += part.usage.input_tokens
+            total.output_tokens += part.usage.output_tokens
+            if part.cut and not part.text.strip() and empty + 1 < EMPTY_TRIES:
+                empty += 1  # all thought, no text: nothing was written, so nothing is used up
+                continue
+            empty = 0
+            left -= asked
+            if part.cut and not text.strip():
+                raise LLMError(
+                    "INSTAVIV used its whole length limit before it answered. Try a shorter question."
+                )
+            if not part.cut or not part.text or left <= 0:
+                break
+        if part.cut:  # callers compare this with their limit to say that the end may be missing
+            total.output_tokens = max(total.output_tokens, max_tokens)
+        yield total
+
+    def stream(
+        self, model: str, messages: list[Message], *, max_tokens: int
+    ) -> AsyncIterator[TextDelta | Notice | Usage]:
+        return self._write(messages, max_tokens, stream=True)
+
+    async def complete(
+        self, model: str, messages: list[Message], *, max_tokens: int, json_schema: dict[str, Any] | None
+    ) -> tuple[str, Usage]:
+        if json_schema is not None:
+            return await self._json(messages, max_tokens, json_schema)
+        text, usage = "", Usage()
+        async for item in self._write(messages, max_tokens, stream=False):
+            if isinstance(item, TextDelta):
+                text += item.text
+            elif isinstance(item, Usage):
+                usage = item
+        return text, usage
+
+    async def _json(
+        self, messages: list[Message], max_tokens: int, schema: dict[str, Any]
+    ) -> tuple[str, Usage]:
+        hint = (
+            "Reply with ONE JSON object only (no prose, no code fences) that matches this JSON schema:\n"
+            + json.dumps(schema, ensure_ascii=False)
+        )
+        base = _Prompt.of([*messages, Message("system", hint)]).messages
+        # strict output, where the server supports it
+        options: dict[str, Any] = {
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": schema.get("title", "result"), "strict": True, "schema": schema},
+            }
+        }
+        ask, total, text, part = base, Usage(), "", _Part()
+        for _ in range(3):
+            async for item in self._ask(ask, min(max_tokens, self._chunk), options=options, stream=False):
+                if isinstance(item, _Part):
+                    part = item
+            total.input_tokens += part.usage.input_tokens
+            total.output_tokens += part.usage.output_tokens
+            # a model told to go on sometimes starts again: then the new reply is whole by itself
+            for candidate in (_json_object(part.text), _json_object(text + part.text)):
+                if _is_object(candidate):
+                    return candidate, total
+            text += part.text
+            if not part.cut:
+                break
+            if not part.text.strip():
+                ask = _hurried(ask)
+                continue
+            ask = [*base, Message("assistant", text), Message("user", CONTINUE)]
+            options = {}  # the rest of an object is not itself a valid object
+        # never a half-read answer: callers report this, and agents ask again ("JSON" is what they look for)
+        raise LLMError(
+            "INSTAVIV's JSON answer was longer than it can write."
+            if part.cut
+            else "INSTAVIV did not answer with valid JSON."
+        )
+
+
+def _finish_reason(data: str) -> str | None:
+    """Why one streamed chunk says the answer ended, if it says so."""
+    if "finish_reason" not in data:
+        return None
+    reasons = [c.get("finish_reason") for c in json.loads(data).get("choices") or []]
+    return next((str(r) for r in reasons if r), None)
+
+
 # --------------------------------------------------------------------------- policy and gateway
 
 
@@ -708,6 +1077,19 @@ def get_backend() -> Backend:
             keep_alive=s.ollama_keep_alive,
             timeout=s.llm_timeout_seconds,
             reasoning_effort=s.llm_reasoning_effort,
+        )
+    if s.llm_backend == "instaviv":
+        if s.instaviv_api_key is None or not s.instaviv_api_key.get_secret_value().strip():
+            raise LLMError(
+                f"INSTAVIV_API_KEY is empty. Create a key at {INSTAVIV_KEYS}, set it and restart the app."
+            )
+        return InstavivBackend(
+            s.instaviv_api_key.get_secret_value().strip(),
+            base_url=s.instaviv_base_url,
+            model=s.instaviv_model,
+            chunk_tokens=s.instaviv_max_tokens,
+            timeout=s.llm_timeout_seconds,
+            max_wait=s.llm_max_wait_seconds,
         )
     return FakeLLM()
 

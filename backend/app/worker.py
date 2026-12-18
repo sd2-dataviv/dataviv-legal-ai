@@ -21,6 +21,7 @@ Handler = Callable[[uuid.UUID, uuid.UUID], Awaitable[None]]
 
 def _handlers() -> dict[str, Handler]:
     from app.modules.agents.runtime import run_agent_job
+    from app.modules.contracts.extract import run_deadline_scan_job
     from app.modules.review.extract import run_review_job
     from app.modules.vault.pipeline import run_ingest_job
     from app.modules.workflows.engine import run_workflow_job
@@ -28,6 +29,7 @@ def _handlers() -> dict[str, Handler]:
     # Order is priority: after every job the worker looks for uploads to ingest first.
     return {
         "ingest": run_ingest_job,
+        "deadline_scan": run_deadline_scan_job,
         "review_table": run_review_job,
         "workflow": run_workflow_job,
         "agent": run_agent_job,

@@ -91,6 +91,11 @@ back with `docker context use default`, or prefix a command with `DOCKER_CONTEXT
 
 ## Workflow Platform zip
 
+People sign in through the platform there: see [Step 8](steps/step8-platform-sign-in.md). The platform compose uses the
+INSTAVIV LLM API for the AI model (`INSTAVIV_API_KEY`, see [Step 9](steps/step9-instaviv-llm.md)) and the Ollama
+server for the search model (`DATAVIV_OLLAMA_URL`), so the image is built without PyTorch; set
+`SEMANTIC=1` and `DATAVIV_EMBEDDINGS_BACKEND=local` to run the search model in the container instead.
+
 `scripts/platform_zip.py` builds `~/Desktop/dataviv_ai_os-workflow-app.zip` (application: `platform/docker-compose.yml`
 and `platform/node.yaml` at the top). By default it holds no secrets. `--with-env` carries `backend/.env` into it
 on purpose, for platforms with nowhere to enter environment values: as `.env` at the top and written into

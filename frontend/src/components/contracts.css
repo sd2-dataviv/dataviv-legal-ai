@@ -1,0 +1,209 @@
+/* Contracts and deadlines. Uses the console's tokens from styles.css, which loads after this file:
+   to restyle one of its classes, name both (.chip.ct-s-active). */
+
+.dates-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+.dates-shell:has(.inspector) {
+  grid-template-columns: minmax(0, 1fr) 380px;
+}
+.view-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--mark);
+  color: var(--navy);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ct-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.ct-tile {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+.ct-tile:hover {
+  border-color: var(--navy);
+}
+.ct-tile.is-on {
+  border-color: var(--green);
+  box-shadow: inset 0 -2px 0 var(--green);
+}
+.ct-tile strong {
+  font-size: 22px;
+  line-height: 1.2;
+  color: var(--navy);
+  font-variant-numeric: tabular-nums;
+}
+.ct-tile span {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.ct-red strong {
+  color: var(--red);
+}
+.ct-amber strong {
+  color: var(--amber);
+}
+.ct-blue strong {
+  color: var(--blue);
+}
+
+.ct-scan {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--paper);
+  font-size: 13px;
+}
+.ct-scan p {
+  margin: 0;
+}
+.ct-scan .bar {
+  margin-top: 8px;
+}
+.ct-problems {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--amber);
+}
+
+.ct-add {
+  margin-bottom: 12px;
+}
+.ct-due small,
+.ct-sub {
+  display: block;
+  color: var(--muted);
+}
+.ct-u-overdue .ct-due,
+.ct-u-overdue .ct-due small {
+  color: var(--red);
+}
+.ct-u-soon .ct-due,
+.ct-u-soon .ct-due small {
+  color: var(--amber);
+}
+.ct-u-closed {
+  color: var(--muted);
+}
+.ct-actions {
+  text-align: right;
+}
+.ct-actions .btn {
+  margin: 0 0 4px 4px;
+}
+.ct-proof {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.field > .ct-proof {
+  font-weight: 400;
+}
+.ct-flag {
+  display: block;
+  color: var(--amber);
+}
+
+.chip.ct-chip-check {
+  margin-left: 6px;
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.chip.ct-s-active {
+  background: var(--green-soft);
+  color: var(--green-strong);
+}
+.chip.ct-s-expiring,
+.chip.ct-s-check_renewal {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.chip.ct-s-expired {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.ct-back {
+  margin: -6px 0 8px -14px;
+}
+.ct-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.ct-head h2 {
+  font-size: 17px;
+  color: var(--navy);
+}
+.ct-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  align-items: start;
+  margin-bottom: 14px;
+}
+.ct-terms {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 20px;
+}
+.ct-wide,
+.ct-form > .note {
+  grid-column: 1 / -1;
+}
+.ct-notice {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 8px;
+}
+
+@container work (max-width: 620px) {
+  .ct-terms {
+    grid-template-columns: 1fr;
+  }
+}
+
+.work-head.ct-page-head {
+  padding-bottom: 14px;
+}
+
+/* Three areas in the top bar: drop the secondary labels before anything has to wrap */
+.view-switch button {
+  white-space: nowrap;
+}
+@media (max-width: 1280px) {
+  .topbar .brand-sub,
+  .topbar .who-firm {
+    display: none;
+  }
+}
+@media (max-width: 1060px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 10px 16px;
+  }
+}
+@media (max-width: 1180px) {
+  .dates-shell:has(.inspector) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

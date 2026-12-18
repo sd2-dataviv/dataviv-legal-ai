@@ -1,11 +1,25 @@
 """Application settings, read from environment variables (prefix DATAVIV_) or backend/.env."""
 
+import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PLATFORM_ROLES = ("partner", "associate", "junior", "paralegal", "admin")
+
+
+def parse_platform_roles(value: str) -> dict[str, str]:
+    """ "a@x.in=partner, b@x.in=admin" -> {"a@x.in": "partner", "b@x.in": "admin"}."""
+    roles: dict[str, str] = {}
+    for item in filter(None, (x.strip() for x in value.split(","))):
+        email, eq, role = (x.strip().lower() for x in item.partition("="))
+        if not eq or "@" not in email or role not in PLATFORM_ROLES:
+            raise ValueError(f"expected e-mail=role with a role of {', '.join(PLATFORM_ROLES)}")
+        roles[email] = role
+    return roles
 
 
 class Settings(BaseSettings):
@@ -42,22 +56,48 @@ class Settings(BaseSettings):
     # Platform callers act as the Dataviv user with the same e-mail. In dev/test only, a caller with no
     # Dataviv account acts as this user instead (a demo convenience); unset, or outside dev/test = refused.
     platform_fallback_email: str | None = None
+    # Platform sign-in (SSO). On = the person's platform token IS the session: the console signs in with it and
+    # every request is checked with WFH_AUTH_SERVICE_URL. The dev identities and dev tokens are then off in
+    # every environment, so nobody can get in around the platform.
+    platform_sso: bool = False
+    # A platform user with no Dataviv account gets one with this role, in the platform workspace firm below.
+    # Unset = refuse them. An associate sees only the matters they open or are added to.
+    platform_new_user_role: Literal["partner", "associate", "junior", "paralegal"] | None = None
+    platform_firm_id: uuid.UUID = uuid.UUID("00000000-0000-4000-8000-0000000000aa")
+    platform_firm_name: str = "Dataviv Legal"  # used once, when the firm is created
+    # Who runs the workspace: "asha@firm.in=partner, it@firm.in=admin". Applied at each sign-in.
+    platform_roles: str = ""
 
     @field_validator(
         "wfh_app_api_secret",
         "wfh_app_api_audience",
         "wfh_auth_service_url",
         "platform_fallback_email",
+        "platform_new_user_role",
         mode="before",
     )
     @classmethod
     def _platform_blank_is_unset(cls, v: object) -> object:
         return None if isinstance(v, str) and not v.strip() else v
 
+    @field_validator("platform_roles")
+    @classmethod
+    def _platform_roles_are_valid(cls, v: str) -> str:
+        parse_platform_roles(v)  # a typo stops the start instead of quietly giving someone the wrong role
+        return v
+
     # Model gateway (FND-06, ADR-012). "fake" = deterministic offline model (tests, no key);
     # "groq" = Groq's OpenAI-compatible API. The key is read from GROQ_API_KEY (no DATAVIV_ prefix).
     # "ollama" = a local Ollama server (ollama_url); set llm_default_model to its model, e.g. gpt-oss:20b.
-    llm_backend: Literal["fake", "groq", "ollama"] = "fake"
+    # "instaviv" = the platform's own LLM API (OpenAI-compatible). The key is read from INSTAVIV_API_KEY; the
+    # model is always instaviv_model, whatever llm_default_model and llm_models say for the other backends.
+    llm_backend: Literal["fake", "groq", "ollama", "instaviv"] = "fake"
+    instaviv_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("INSTAVIV_API_KEY", "DATAVIV_INSTAVIV_API_KEY")
+    )
+    instaviv_base_url: str = "https://llm.instavivai.com/v1"
+    instaviv_model: str = "auto"
+    instaviv_max_tokens: int = 2048  # the most it writes in one answer; longer texts are continued
     ollama_url: str = "http://127.0.0.1:11434"
     # Context window per request (prompt + output). Ollama's own default is too small for prompts with
     # passages; keep it the same on every call, as changing it makes Ollama reload the model.
@@ -86,6 +126,10 @@ class Settings(BaseSettings):
     # Review tables (Step 3): one model call per document; jobs yield to uploads every few documents.
     review_context_chars: int = 7000
     review_docs_per_slice: int = 5
+
+    # Contracts and deadlines (Step 7). Passages with dates ahead are read in groups of review_context_chars.
+    deadline_max_calls: int = 12  # per document; anything beyond is reported, never skipped silently
+    contract_expiring_days: int = 90  # a contract this close to its end counts as "expiring"
 
     cors_origins: list[str] = ["http://localhost:3000"]
 
@@ -168,8 +212,14 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = 1.0
 
     @property
-    def dev_auth_enabled(self) -> bool:
+    def dev_mode(self) -> bool:
+        """Demo conveniences that are not a way in, such as simulated signing."""
         return self.env in ("dev", "test")
+
+    @property
+    def dev_auth_enabled(self) -> bool:
+        """Dev identities and dev tokens: never when people sign in through the platform."""
+        return self.dev_mode and not self.platform_sso
 
 
 @lru_cache

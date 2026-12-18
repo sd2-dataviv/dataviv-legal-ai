@@ -59,7 +59,15 @@ export function Snippet({ text }: { text: string }) {
 export function Highlighted({ text, terms }: { text: string; terms: string[] }) {
   const clean = terms.map((t) => t.trim()).filter((t) => t.length > 1);
   if (!clean.length) return <>{text}</>;
-  const escaped = clean.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  // A quote is the same words as the passage, not the same characters: lines break elsewhere, and models
+  // swap hyphens and quotation marks
+  const escaped = clean.map((t) =>
+    t
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/[-\u2010-\u2015\u2212]/g, "[-\\u2010-\\u2015\\u2212]")
+      .replace(/['"\u2018\u2019\u201c\u201d]/g, "['\"\\u2018\\u2019\\u201c\\u201d]")
+      .replace(/\s+/g, "\\s+"),
+  );
   const re = new RegExp(`(${escaped.join("|")})`, "gi");
   const parts = text.split(re);
   return (

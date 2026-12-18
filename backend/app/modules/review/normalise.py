@@ -110,11 +110,17 @@ def normalise_value(
     return source or None, None
 
 
-# Dashes become hyphens; quote marks are dropped, so a model wrapping its quote in quotes is not penalised
+# Dashes and special hyphens (models like the non-breaking one) become plain hyphens; quote marks are dropped,
+# so a model wrapping its quote in quotes is not penalised
 _PUNCT = str.maketrans(
     {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
         "\u2013": "-",
         "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
         "\u2018": None,
         "\u2019": None,
         "\u201c": None,

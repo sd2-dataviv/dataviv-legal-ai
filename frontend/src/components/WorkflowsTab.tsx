@@ -358,8 +358,8 @@ function RunView(props: {
         <div>
           <h2 className="flow-title">{r.name}</h2>
           <p className="muted">
-            Started by {r.created_by.name} · {when(r.created_at)} · {r.input_tokens + r.output_tokens} tokens ·{" "}
-            {money(r.cost_usd)}
+            Started by {r.created_by.name} · {when(r.created_at)}
+            <span title={`${(r.input_tokens + r.output_tokens).toLocaleString("en-GB")} tokens`}> · AI cost {money(r.cost_usd)}</span>
           </p>
         </div>
         <span className={`run-chip run-${r.status}`}>{RUN_TEXT[r.status]}</span>
@@ -397,8 +397,8 @@ function RunView(props: {
               <span className="muted">{KIND_TEXT[s.type] ?? s.type}</span>
               <span className={`tl-status st-${s.status}`}>{STEP_TEXT[s.status]}</span>
               {s.model && (
-                <span className="muted tl-cost">
-                  {s.model} · {s.input_tokens + s.output_tokens} tokens · {money(s.cost_usd)}
+                <span className="muted tl-cost" title={`${s.model} · ${s.input_tokens + s.output_tokens} tokens`}>
+                  {money(s.cost_usd)}
                 </span>
               )}
             </div>

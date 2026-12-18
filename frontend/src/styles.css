@@ -84,7 +84,7 @@ h3 {
 /* ------------------------------------------------------------ layout */
 .app {
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto 1fr;
   height: 100%;
 }
 .shell {
@@ -140,67 +140,152 @@ h3 {
   font-weight: 700;
   letter-spacing: 0.01em;
 }
-.brand-sub {
-  color: var(--navy-ink);
-  font-size: 13px;
-}
-.health {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--navy-ink);
-}
-.health-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #8a97a8;
-}
-.health-ok .health-dot {
-  background: #3ccf8e;
-}
-.health-down .health-dot {
-  background: #ff6b5e;
-}
-.health-down {
-  color: #ffd2cd;
+.brand,
+.view-switch button,
+.user-name,
+.user-role {
+  white-space: nowrap;
 }
 .who {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 12px;
 }
-.who-select {
+
+/* The signed-in person, top right */
+.user-menu {
+  position: relative;
+}
+.user-button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
 }
-.who-label,
-.who-firm {
+.user-button:hover,
+.user-button[aria-expanded="true"] {
+  background: var(--navy-2);
+  border-color: #36507a;
+}
+.user-button:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--green);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex: none;
+}
+.avatar-large {
+  width: 40px;
+  height: 40px;
+  font-size: 14px;
+}
+.user-text {
+  display: grid;
+  text-align: left;
+  line-height: 1.2;
+}
+.user-name {
   font-size: 13px;
+  font-weight: 600;
+}
+.user-role {
+  font-size: 11px;
   color: var(--navy-ink);
 }
-.who select,
-.who input {
-  background: var(--navy-2);
-  border: 1px solid #36507a;
-  border-radius: var(--radius);
-  color: #fff;
-  padding: 6px 10px;
-  min-width: 240px;
+.user-caret {
+  font-size: 10px;
+  color: var(--navy-ink);
 }
-.who option,
-.who optgroup {
+.user-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 50;
+  width: 300px;
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  background: var(--surface);
   color: var(--ink);
-  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(20, 38, 64, 0.18);
+  font-size: 13px;
+}
+.user-panel-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.user-panel-head strong {
+  font-size: 14px;
+}
+.menu-switch {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.menu-switch select {
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font: inherit;
+  color: var(--ink);
+}
+.user-signout {
+  justify-self: start;
+}
+
+/* Shown only while the server cannot be reached */
+.offline {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 20px;
+  width: fit-content;
+  max-width: calc(100vw - 40px);
+  margin: 0 auto;
+  z-index: 60;
+  padding: 10px 18px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid #f0d49a;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(20, 38, 64, 0.16);
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .boot {
   max-width: 560px;
   margin: 80px auto;
   padding: 0 16px;
+}
+.boot-token {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font: 12px var(--mono);
 }
 .boot h1 {
   font-size: 22px;
@@ -226,10 +311,6 @@ h3 {
 }
 .sign-in-error {
   color: var(--red);
-}
-.who .who-out {
-  color: #fff;
-  border-color: #36507a;
 }
 
 /* ------------------------------------------------------------ panes */
@@ -1940,124 +2021,6 @@ fieldset.field {
   overflow: auto;
 }
 
-/* ------------------------------------------------------------ request log */
-.log {
-  border-top: 1px solid var(--navy-2);
-  background: var(--navy);
-  color: #e7edf6;
-}
-.log-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  background: none;
-  border: 0;
-  padding: 7px 20px;
-  cursor: pointer;
-  font-size: 13px;
-  color: inherit;
-}
-.log-name {
-  font-weight: 600;
-}
-.log-count {
-  font-family: var(--mono);
-  font-size: 12px;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--navy-2);
-}
-.log-fail {
-  color: #ffb4ab;
-}
-.log-last {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--navy-ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.log-toggle {
-  color: var(--navy-ink);
-}
-.log-body {
-  max-height: 34vh;
-  overflow: auto;
-  border-top: 1px solid var(--navy-2);
-}
-.log-tools {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  padding: 6px 20px;
-  font-size: 12.5px;
-  color: var(--navy-ink);
-}
-.log-tools .btn-quiet {
-  color: #9ee6c2;
-}
-.log-tools .btn-quiet:hover {
-  background: var(--navy-2);
-}
-.log-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-.log-table td {
-  padding: 4px 12px;
-  border-bottom: 1px solid #1d3150;
-  white-space: nowrap;
-}
-.log-table td:first-child {
-  padding-left: 20px;
-}
-.log-table .muted {
-  color: #8fa0b8;
-}
-.log-path {
-  white-space: normal !important;
-  overflow-wrap: anywhere;
-  width: 100%;
-}
-.has-detail {
-  cursor: pointer;
-}
-.has-detail:hover {
-  background: var(--navy-2);
-}
-.log-detail pre {
-  margin: 0;
-  padding: 10px 14px;
-  background: #0d1a2e;
-  border-radius: 4px;
-  color: #ffd9d4;
-  font: 12px/1.5 var(--mono);
-  white-space: pre-wrap;
-}
-.status {
-  font-family: var(--mono);
-  font-weight: 500;
-  font-size: 12px;
-  padding: 0 6px;
-  border-radius: 3px;
-}
-.status-good {
-  background: #1e5a43;
-  color: #c4f2dc;
-}
-.status-warn {
-  background: #6b4a10;
-  color: #ffe1a8;
-}
-.status-bad {
-  background: #7a1f18;
-  color: #ffd2cd;
-}
-
 /* ------------------------------------------------------------ responsive */
 @media (max-width: 1180px) {
   .shell {
@@ -2081,18 +2044,9 @@ fieldset.field {
     padding: 10px 16px;
   }
   .who {
-    margin-left: 0;
-    width: 100%;
+    margin-left: auto;
   }
-  .who select,
-  .who input {
-    min-width: 0;
-    width: 100%;
-  }
-  .who-select {
-    flex: 1;
-  }
-  .brand-sub {
+  .user-text {
     display: none;
   }
   .shell {

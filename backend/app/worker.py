@@ -86,12 +86,20 @@ async def sweep_signatures() -> int:
     return await sync_open()
 
 
+async def sweep_reminders() -> int:
+    """Send the day's reminder e-mails that are due (Step 10); a no-op when mail is off."""
+    from app.modules.contracts.reminders import send_due_reminders
+
+    return await send_due_reminders()
+
+
 async def worker_loop(stop: asyncio.Event | None = None) -> None:
     s = get_settings()
     poll = s.worker_poll_seconds
     log.info("worker started (poll %.1fs)", poll)
     loop = asyncio.get_running_loop()
     next_sweep = loop.time() + 5.0
+    next_reminders = loop.time() + 30.0
     while stop is None or not stop.is_set():
         try:
             ran = await run_pending(max_jobs=10)
@@ -106,6 +114,14 @@ async def worker_loop(stop: asyncio.Event | None = None) -> None:
                     log.info("checked %d signature request(s)", checked)
             except Exception:
                 log.exception("signature sweep failed")
+        if loop.time() >= next_reminders:
+            next_reminders = loop.time() + 600.0  # every 10 minutes; each person gets one e-mail a day
+            try:
+                mailed = await sweep_reminders()
+                if mailed:
+                    log.info("sent %d reminder e-mail(s)", mailed)
+            except Exception:
+                log.exception("reminder sweep failed")
         if ran == 0:
             await asyncio.sleep(poll)
 

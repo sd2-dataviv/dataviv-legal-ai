@@ -643,36 +643,12 @@ export type MemoryItem = {
   created_at: string;
 };
 
-// ---------------------------------------------------------------- request log
-
-export type LogEntry = {
-  id: number;
-  at: Date;
-  method: string;
-  path: string;
-  status: number | null; // null = network failure
-  ms: number;
-  detail?: string; // problem+json or validation detail, pretty-printed
-  who: string;
-};
-
-type Listener = (e: LogEntry) => void;
-const listeners = new Set<Listener>();
-let seq = 0;
-
-export function onRequest(fn: Listener): () => void {
-  listeners.add(fn);
-  return () => listeners.delete(fn);
-}
-
 // ---------------------------------------------------------------- auth
 
 let token: string | null = null;
-let who = "anonymous";
 
-export function setIdentity(accessToken: string | null, label: string): void {
+export function setIdentity(accessToken: string | null): void {
   token = accessToken;
-  who = label;
 }
 
 /** The live editor sends the token as a WebSocket sub-protocol (browsers cannot set headers there). */
@@ -688,8 +664,22 @@ export class ApiError extends Error {
     public title: string,
     public detail: string,
   ) {
-    super(detail ? `${title}: ${detail}` : title);
+    super(friendly(status, detail));
   }
+}
+
+/** What a person reads when a request fails: the server's own explanation when it gives one, else a plain sentence. */
+function friendly(status: number, detail: string): string {
+  if (status === 0) return "Cannot reach Dataviv AI OS. Check your connection, then try again.";
+  if (status === 401) return "Your session has ended. Sign in again to continue.";
+  if (status === 500 || (status > 500 && !detail)) return "Something went wrong on our side. Try again in a moment; if it keeps happening, tell your administrator.";
+  if (detail) return detail;
+  if (status === 403) return "You do not have permission to do that.";
+  if (status === 404) return "Not found. It may have been removed, or you may not have access to it.";
+  if (status === 409) return "Someone else changed this in the meantime. Reload, then try again.";
+  if (status === 413) return "The file is too large.";
+  if (status === 429) return "Too many requests at once. Wait a moment, then try again.";
+  return "That did not work. Check what you entered, then try again.";
 }
 
 /** FastAPI 422 bodies carry a list of {loc, msg}; problem+json carries {title, detail}. */
@@ -699,8 +689,8 @@ function describe(body: unknown): { title: string; detail: string } {
     if (Array.isArray(b.detail)) {
       const parts = b.detail.map((d) => {
         const e = d as { loc?: unknown[]; msg?: string };
-        const loc = (e.loc ?? []).filter((x) => x !== "body").join(".");
-        return loc ? `${loc}: ${e.msg}` : String(e.msg);
+        const field = (e.loc ?? []).filter((x) => x !== "body" && typeof x === "string").at(-1);
+        return field ? `${String(field).replace(/_/g, " ")}: ${e.msg}` : String(e.msg);
       });
       return { title: "Validation failed", detail: parts.join("; ") };
     }
@@ -722,19 +712,12 @@ export async function send(method: string, path: string, body?: unknown, retried
     payload = JSON.stringify(body);
   }
 
-  const started = performance.now();
-  const entry: LogEntry = { id: ++seq, at: new Date(), method, path, status: null, ms: 0, who };
   let res: Response;
   try {
     res = await fetch(path, { method, headers, body: payload });
-  } catch (err) {
-    entry.ms = Math.round(performance.now() - started);
-    entry.detail = `Network error: ${(err as Error).message}. Is the API running? (scripts\\windows\\console.bat prints its address.)`;
-    listeners.forEach((l) => l(entry));
-    throw new ApiError(0, "API unreachable", "Start the backend, then retry.");
+  } catch {
+    throw new ApiError(0, "Unreachable", "");
   }
-  entry.ms = Math.round(performance.now() - started);
-  entry.status = res.status;
 
   // The platform session may have been renewed or ended: sign in again once, then repeat the request.
   if (res.status === 401 && !retried && (await renewSession(sentWith))) return send(method, path, body, true);
@@ -747,12 +730,9 @@ export async function send(method: string, path: string, body?: unknown, retried
     } catch {
       /* not JSON */
     }
-    entry.detail = typeof parsed === "string" ? parsed : JSON.stringify(parsed, null, 2);
-    listeners.forEach((l) => l(entry));
     const { title, detail } = describe(parsed);
     throw new ApiError(res.status, title, detail);
   }
-  listeners.forEach((l) => l(entry));
   return res;
 }
 

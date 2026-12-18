@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api, errorText, label, when, type Identity, type MatterRole } from "../api";
 import { useLoad } from "../hooks";
 import { Empty, ErrorNote } from "./ui";
+import { roleName } from "./UserMenu";
 
 export function PeopleTab({ matterId, who }: { matterId: string; who: Identity }) {
   const people = useLoad(() => api.people(matterId), [matterId]);
@@ -12,10 +13,6 @@ export function PeopleTab({ matterId, who }: { matterId: string; who: Identity }
 
   return (
     <section className="people">
-      <p className="note">
-        The console shows every action to every role. Whether it is allowed is the API's call, so a refusal here is a
-        result worth checking, not a bug in the console.
-      </p>
       {people.error && <ErrorNote>{people.error}</ErrorNote>}
 
       <h3>Members</h3>
@@ -98,7 +95,7 @@ function AddMember(props: {
           <option value="">Choose someone in your firm</option>
           {props.candidates.map((u) => (
             <option key={u.id} value={u.id}>
-              {u.name} · {u.role}
+              {u.name} · {roleName(u.role)}
               {u.walled ? " (walled)" : ""}
             </option>
           ))}
@@ -154,7 +151,7 @@ function RaiseWall(props: {
             .filter((u) => !props.walled.has(u.id))
             .map((u) => (
               <option key={u.id} value={u.id}>
-                {u.name} · {u.role}
+                {u.name} · {roleName(u.role)}
               </option>
             ))}
         </select>

@@ -25,7 +25,12 @@ export type LiveEvent =
 
 export type Peer = { clientId: number; name: string; colour: string };
 export type LiveSelection = { text: string; start: number };
-export type LiveHandle = { selection: () => LiveSelection | null; value: () => string };
+export type LiveHandle = {
+  selection: () => LiveSelection | null;
+  value: () => string;
+  /** Put text at the cursor (replacing any selection), as its own paragraph. False when the editor is read only. */
+  insert: (text: string) => boolean;
+};
 type Conn = "connecting" | "connected" | "offline" | "refused";
 
 const MSG_APP = 100;
@@ -182,6 +187,18 @@ export function LiveEditor(props: {
       selection: () => {
         const sel = v.state.selection.main;
         return sel.empty ? null : { text: v.state.sliceDoc(sel.from, sel.to), start: sel.from };
+      },
+      insert: (text: string) => {
+        if (!v.state.facet(EditorView.editable)) return false;
+        const sel = v.state.selection.main;
+        const before = v.state.sliceDoc(Math.max(0, sel.from - 2), sel.from);
+        const after = v.state.sliceDoc(sel.to, sel.to + 1);
+        const lead = sel.from === 0 || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+        const tail = after === "" || after === "\n" ? "\n" : "\n\n";
+        const insert = lead + text.trim() + tail;
+        v.dispatch({ changes: { from: sel.from, to: sel.to, insert }, selection: { anchor: sel.from + insert.length } });
+        v.focus();
+        return true;
       },
     };
     return () => {

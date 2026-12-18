@@ -104,16 +104,16 @@ function CreateMatter({ onCreated }: { onCreated: (id: string) => void }) {
       </label>
       <Field label="Forum" value={f.forum ?? ""} onChange={set("forum")} placeholder="Delhi High Court" />
       <Field
-        label="CNR"
+        label="CNR (case number, optional)"
         value={f.cnr ?? ""}
         onChange={(v) => set("cnr")(v.toUpperCase().replace(/\s/g, ""))}
         placeholder="DLHC010230802020"
         mono
-        hint={cnrBad ? "Four letters then 12 digits. The API will reject this; send it anyway to see the 422." : undefined}
+        hint={cnrBad ? "A CNR is four letters then 12 digits, as on the court's case status page." : undefined}
       />
       <Field label="Practice area" value={f.practice_area ?? ""} onChange={set("practice_area")} />
       {err && <ErrorNote>{err}</ErrorNote>}
-      <button className="btn btn-primary" disabled={busy}>
+      <button className="btn btn-primary" disabled={busy || cnrBad}>
         {busy ? "Opening…" : "Open matter"}
       </button>
     </form>

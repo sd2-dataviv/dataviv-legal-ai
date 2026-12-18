@@ -1,0 +1,157 @@
+/* Draft side panel: playbook check and clause library (Step 10). */
+.cl-panel {
+  display: grid;
+  gap: 18px;
+}
+.cl-panel h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--navy);
+}
+.cl-panel h5 {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.cl-small {
+  font-size: 12px;
+}
+.cl-check-form {
+  display: grid;
+  gap: 6px;
+}
+.cl-check-form select,
+.cl-lib-bar input {
+  width: 100%;
+  min-width: 0;
+}
+.cl-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chip.cl-preferred {
+  background: var(--green-soft);
+  color: var(--green-strong);
+}
+.chip.cl-fallback {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.chip.cl-unacceptable {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.chip.cl-missing {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.cl-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.cl-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.cl-row p {
+  margin: 4px 0;
+}
+.cl-row-preferred {
+  border-left-color: var(--green);
+}
+.cl-row-fallback {
+  border-left-color: var(--blue);
+}
+.cl-row-unacceptable {
+  border-left-color: var(--red);
+}
+.cl-row-missing {
+  border-left-color: var(--amber);
+}
+.cl-quote q {
+  color: var(--ink);
+  font-style: italic;
+}
+.cl-warn {
+  color: var(--amber);
+  font-size: 12px;
+}
+.cl-suggest {
+  padding: 6px 8px;
+  background: var(--paper);
+  border-radius: var(--radius);
+}
+.cl-suggest .btn,
+.cl-body .btn {
+  margin-right: 4px;
+}
+.cl-done {
+  font-size: 12px;
+}
+.cl-lib-bar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.cl-group ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.cl-group li {
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cl-title {
+  text-align: left;
+}
+.cl-body {
+  padding: 6px 0 8px;
+}
+.cl-text {
+  white-space: pre-wrap;
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+.cl-form {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.cl-empty {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+/* The side panel is narrow: let everything shrink and wrap instead of scrolling sideways. */
+.draft-side > .cl-panel,
+.cl-panel > *,
+.cl-check-form > * {
+  min-width: 0;
+}
+.cl-panel select {
+  max-width: 100%;
+}
+.cl-lib-bar input {
+  flex: 1 1 auto;
+}
+.cl-lib-bar .btn,
+.cl-empty .btn {
+  flex: none;
+  white-space: normal;
+  text-align: left;
+}

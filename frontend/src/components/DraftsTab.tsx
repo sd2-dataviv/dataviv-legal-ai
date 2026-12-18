@@ -16,6 +16,7 @@ import {
 import { useInterval, useLoad } from "../hooks";
 import type { Selection } from "./Inspector";
 import { LiveEditor, type LiveEvent, type LiveHandle, type LiveSelection } from "./LiveEditor";
+import { ClausesPanel } from "./ClausesPanel";
 import { SignaturePanel } from "./SignaturePanel";
 import { Empty, ErrorNote } from "./ui";
 
@@ -206,7 +207,7 @@ export function DraftsTab(props: {
   );
 }
 
-type SideTab = "ai" | "versions" | "comments" | "approval" | "signature" | "activity" | "sources";
+type SideTab = "ai" | "clauses" | "versions" | "comments" | "approval" | "signature" | "activity" | "sources";
 
 function Editor(props: {
   draftId: string;
@@ -584,6 +585,7 @@ function Editor(props: {
             {(
               [
                 ["ai", `AI${pendingSuggestions.length ? ` (${pendingSuggestions.length})` : ""}`],
+                ["clauses", "Clauses"],
                 ["versions", `Versions (${d.versions.length})`],
                 ["comments", `Comments${openComments ? ` (${openComments})` : ""}`],
                 ["approval", "Approval"],
@@ -683,6 +685,25 @@ function Editor(props: {
                 void load();
                 props.onChanged();
               }}
+            />
+          )}
+          {side === "clauses" && (
+            <ClausesPanel
+              draftId={d.id}
+              who={props.who}
+              onInsert={
+                mayEdit && !locked && !diffView
+                  ? (t: string) => {
+                      if (isLive) return liveRef.current?.insert(t) ?? false;
+                      const el = area.current;
+                      if (!el) return false;
+                      const [a, b] = [el.selectionStart, el.selectionEnd];
+                      const lead = a === 0 || text.slice(0, a).endsWith("\n\n") ? "" : "\n\n";
+                      setText(text.slice(0, a) + lead + t.trim() + "\n\n" + text.slice(b));
+                      return true;
+                    }
+                  : null
+              }
             />
           )}
           {side === "activity" && (
@@ -1093,7 +1114,7 @@ function SuggestionCard(props: {
       )}
       <div className="row">
         <span className="muted small">
-          {s.model} · ${s.cost_usd.toFixed(5)}
+          <span title={`${s.model} · $${s.cost_usd.toFixed(5)}`}>Suggested by AI</span>
           {s.decided_by ? ` · ${s.status} by ${s.decided_by.name}` : ""}
         </span>
         <span className="toolbar-gap" />

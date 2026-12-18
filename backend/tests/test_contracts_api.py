@@ -240,16 +240,23 @@ async def test_contracts_and_deadlines_follow_matter_permissions(
         ("POST", f"/v1/matters/{mid}/deadline-scan", {}),
     ):
         assert (await client.request(method, path, json=body, headers=viewer)).status_code == 403, path
-        for outsider in (world.admin_a, world.partner_b):
-            r = await client.request(method, path, json=body, headers=outsider.headers)
-            assert r.status_code == 404, path
+        r = await client.request(method, path, json=body, headers=world.partner_b.headers)
+        assert r.status_code == 404, path
+        # A firm admin reads every matter's register (Step 10) but changes nothing on a matter they are not on
+        r = await client.request(method, path, json=body, headers=world.admin_a.headers)
+        assert r.status_code == 403, path
 
-    for outsider in (world.admin_a, world.partner_b):  # lists: nothing from matters they are not on
+    h = world.partner_b.headers  # another firm: nothing
+    assert mid not in {x["matter_id"] for x in await deadlines(client, h, status="all")}
+    assert mid not in {x["matter_id"] for x in (await client.get("/v1/contracts", headers=h)).json()}
+    assert (await client.get("/v1/deadlines", params={"matter_id": mid}, headers=h)).status_code == 404
+    admin = world.admin_a.headers
+    assert mid in {x["matter_id"] for x in await deadlines(client, admin, status="all")}
+    assert mid in {x["matter_id"] for x in (await client.get("/v1/contracts", headers=admin)).json()}
+    for outsider in (world.admin_a, world.partner_b):  # the matter itself stays closed to both
         h = outsider.headers
-        assert mid not in {x["matter_id"] for x in await deadlines(client, h, status="all")}
-        assert mid not in {x["matter_id"] for x in (await client.get("/v1/contracts", headers=h)).json()}
-        assert (await client.get("/v1/deadlines", params={"matter_id": mid}, headers=h)).status_code == 404
         assert (await client.get(f"/v1/matters/{mid}/deadline-scan", headers=h)).status_code == 404
+        assert (await client.get(f"/v1/matters/{mid}", headers=h)).status_code == 404
 
     assert mid in {x["matter_id"] for x in await deadlines(client, world.associate_a.headers)}
     r = await client.post(

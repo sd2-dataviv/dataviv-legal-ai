@@ -369,9 +369,9 @@ function Grid(props: {
         {tot.reviewed > 0 && <span className="muted"> · {tot.reviewed} reviewed by a person</span>}
         {tot.edited > 0 && <span className="muted"> · {tot.edited} corrected</span>}
         {tot.input_tokens > 0 && (
-          <span className="ans-meta">
+          <span className="ans-meta" title={`${(tot.input_tokens + tot.output_tokens).toLocaleString("en-GB")} tokens`}>
             {" "}
-            · {tot.input_tokens.toLocaleString("en-GB")} in / {tot.output_tokens.toLocaleString("en-GB")} out · ${tot.cost_usd.toFixed(4)}
+            · AI cost ${tot.cost_usd.toFixed(4)}
           </span>
         )}
       </p>

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, bytes, errorText, label, when } from "../api";
 import { useLoad } from "../hooks";
-import { Empty, ErrorNote, Highlighted, Id, StatusChip } from "./ui";
+import { Empty, ErrorNote, Highlighted, StatusChip } from "./ui";
 
 export type Selection =
   | { kind: "doc"; docId: string }
@@ -16,10 +16,10 @@ export function Inspector(props: {
 }) {
   const s = props.selection;
   return (
-    <aside className="inspector" aria-label="Inspector">
+    <aside className="inspector" aria-label="Document details">
       {s && (
         <div className="inspector-bar">
-          <button className="btn btn-small btn-quiet" onClick={() => props.onInspect(null)} aria-label="Close the inspector">
+          <button className="btn btn-small btn-quiet" onClick={() => props.onInspect(null)} aria-label="Close the document panel">
             Close ✕
           </button>
         </div>
@@ -71,14 +71,8 @@ function DocPanel({ docId, rev, onDeleted }: { docId: string; rev: number; onDel
         <dd>{label(d.doc_type)}</dd>
         <dt>Pages</dt>
         <dd>{d.page_count ?? "–"}</dd>
-        <dt>Passages</dt>
-        <dd>{d.chunk_count}</dd>
         <dt>Added</dt>
         <dd>{when(d.created_at)}</dd>
-        <dt>Document</dt>
-        <dd>
-          <Id value={d.id} />
-        </dd>
       </dl>
 
       <h3>Versions</h3>
@@ -92,9 +86,6 @@ function DocPanel({ docId, rev, onDeleted }: { docId: string; rev: number; onDel
               <span className="muted">
                 {bytes(v.size_bytes)} · {when(v.created_at)}
               </span>
-              <code className="id" title={`SHA-256 ${v.sha256}`}>
-                {v.sha256.slice(0, 12)}
-              </code>
             </li>
           ))}
       </ol>
@@ -139,20 +130,12 @@ function ChunkPanel(props: { docId: string; chunkId: string; terms: string[]; on
       <dl className="facts">
         <dt>Pages</dt>
         <dd>{c.page_from === c.page_to ? c.page_from : `${c.page_from}–${c.page_to}`}</dd>
-        <dt>Characters</dt>
-        <dd className="mono">
-          {c.char_start.toLocaleString("en-GB")}–{c.char_end.toLocaleString("en-GB")}
-        </dd>
         {c.ocr_confidence !== null && (
           <>
-            <dt>OCR confidence</dt>
-            <dd>{Math.round(c.ocr_confidence * 100)}%</dd>
+            <dt>Scan quality</dt>
+            <dd title="How sure the text recognition was when reading this scanned page">{Math.round(c.ocr_confidence * 100)}%</dd>
           </>
         )}
-        <dt>Passage</dt>
-        <dd>
-          <Id value={c.id} />
-        </dd>
       </dl>
       <blockquote className="passage">
         <Highlighted text={c.text} terms={props.terms} />

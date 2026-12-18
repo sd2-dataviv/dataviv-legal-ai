@@ -133,8 +133,7 @@ export function UploadTab(props: { matterId: string; onDone: () => void; onInspe
       {job && (
         <div className="card job">
           <div className="row">
-            <strong>Ingestion job</strong>
-            <code className="id">{job.id.slice(0, 8)}</code>
+            <strong>{job.status === "succeeded" ? "Files read" : job.status === "failed" ? "Some files could not be read" : "Reading your files"}</strong>
             <span className="toolbar-gap" />
             <StatusChip status={job.status} />
           </div>

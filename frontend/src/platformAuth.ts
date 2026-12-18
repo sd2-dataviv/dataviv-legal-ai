@@ -110,7 +110,7 @@ function accept(data: Record<string, unknown>): SignedInUser {
   keep(token);
   write(SIGNED_OUT, null);
   problem = null;
-  setIdentity(token, `${user.name} (${user.role})`);
+  setIdentity(token);
   return user;
 }
 

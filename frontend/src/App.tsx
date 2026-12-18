@@ -4,14 +4,15 @@ import { useInterval, useLoad } from "./hooks";
 import { MatterRail } from "./components/MatterRail";
 import { Workspace } from "./components/Workspace";
 import { Inspector, type Selection } from "./components/Inspector";
-import { RequestLog } from "./components/RequestLog";
 import { DraftingStudio } from "./components/DraftingStudio";
 import { ContractsBoard } from "./components/ContractsBoard";
+import { Overview } from "./components/Insights";
 import { contractsApi } from "./contracts-api";
 import { SignIn } from "./components/SignIn";
+import { UserMenu, roleName } from "./components/UserMenu";
 import { rememberSignedIn, signOut, type SignedInUser } from "./platformAuth";
 
-type View = "matters" | "dates" | "studio";
+type View = "matters" | "dates" | "studio" | "firm";
 
 function stored(key: string): string | null {
   try {
@@ -41,7 +42,7 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
   const [mattersRev, setMattersRev] = useState(0);
   const [view, setView] = useState<View>(() => {
     const v = stored("dv.view");
-    return v === "studio" || v === "dates" ? v : "matters";
+    return v === "studio" || v === "dates" || v === "firm" ? v : "matters";
   });
   const [datesRev, setDatesRev] = useState(0);
 
@@ -54,33 +55,28 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
       ? { firm_id: "", firm_name: "Pasted token", user_id: "pasted", name: "Pasted token", email: "", role: "?", access_token: pasted }
       : null);
   // Set before children render so their first request already carries the right token.
-  if (!platform) setIdentity(current?.access_token ?? null, current ? `${current.name} (${current.role})` : "anonymous");
+  if (!platform) setIdentity(current?.access_token ?? null);
 
   useEffect(() => (platform ? rememberSignedIn : (id: string | null) => store("dv.user", id))(current?.user_id ?? null), [platform, current?.user_id]);
   useEffect(() => store("dv.matter", matterId), [matterId]);
   useEffect(() => store("dv.view", view), [view]);
 
-  const [health, setHealth] = useState<"ok" | "down" | "unknown">("unknown");
-  const [env, setEnv] = useState("");
+  // Only a lost connection is worth a word: say so until the server answers again.
+  const [online, setOnline] = useState(true);
   const ping = () =>
     api
       .health()
-      .then((h) => {
-        setHealth(h.status === "ok" ? "ok" : "down");
-        setEnv(h.env);
-      })
-      .catch(() => setHealth("down"));
+      .then((h) => setOnline(h.status === "ok"))
+      .catch(() => setOnline(false));
   useEffect(() => {
     void ping();
   }, []);
   useInterval(ping, 15000, true);
 
-  // Deadlines that need someone now, shown wherever you are in the console
+  // Deadlines that need someone now, shown wherever you are
   const due = useLoad(current ? () => contractsApi.summary(null) : null, [current?.user_id, view, datesRev]);
   useInterval(due.reload, 60000, !!current);
   const urgent = (due.data?.overdue ?? 0) + (due.data?.next_7 ?? 0);
-
-  const firms = [...new Set(list.map((i) => i.firm_name))];
 
   return (
     <div className="app">
@@ -88,15 +84,15 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
         <div className="brand">
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-name">Dataviv AI OS</span>
-          <span className="brand-sub">Backend test console</span>
         </div>
-        {(current || !platform) && (
+        {current && (
           <nav className="view-switch" aria-label="Area">
-            <button className={view === "matters" ? "is-on" : ""} onClick={() => setView("matters")}>
+            <button className={view === "matters" ? "is-on" : ""} aria-current={view === "matters" ? "page" : undefined} onClick={() => setView("matters")}>
               Matters
             </button>
             <button
               className={view === "dates" ? "is-on" : ""}
+              aria-current={view === "dates" ? "page" : undefined}
               onClick={() => {
                 setView("dates");
                 setSelection(null);
@@ -104,83 +100,97 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
             >
               Contracts &amp; deadlines
               {urgent > 0 && (
-                <span className="view-badge" title="Overdue or due in the next 7 days">
+                <span className="view-badge" title={`${urgent} overdue or due in the next 7 days`}>
                   {urgent}
                 </span>
               )}
             </button>
-            <button className={view === "studio" ? "is-on" : ""} onClick={() => setView("studio")}>
+            <button className={view === "studio" ? "is-on" : ""} aria-current={view === "studio" ? "page" : undefined} onClick={() => setView("studio")}>
               Drafting studio
             </button>
+            {current.role === "admin" && (
+              <button className={view === "firm" ? "is-on" : ""} aria-current={view === "firm" ? "page" : undefined} onClick={() => setView("firm")}>
+                Firm overview
+              </button>
+            )}
           </nav>
         )}
-        <div className={`health health-${health}`} title="GET /health every 15 s">
-          <span className="health-dot" aria-hidden="true" />
-          {health === "ok" ? `API up${env ? ` · ${env}` : ""}` : health === "down" ? "API down" : "Checking API"}
-        </div>
         <div className="who">
-          {platform ? (
-            current && (
-              <>
-                <span className="who-label" title={current.email}>
-                  {current.name} · {current.role}
-                </span>
-                <button className="btn btn-quiet btn-small who-out" onClick={() => void signOut()}>
-                  Sign out
-                </button>
-              </>
-            )
-          ) : list.length > 0 ? (
-            <label className="who-select">
-              <span className="who-label">Acting as</span>
-              <select
-                value={current?.user_id ?? ""}
-                onChange={(e) => {
-                  setUserId(e.target.value);
-                  setSelection(null);
-                }}
-              >
-                {firms.map((f) => (
-                  <optgroup key={f} label={f}>
-                    {list
-                      .filter((i) => i.firm_name === f)
-                      .map((i) => (
-                        <option key={i.user_id} value={i.user_id}>
-                          {i.name} · {i.role}
-                        </option>
+          {current && (
+            <UserMenu
+              current={current}
+              onSignOut={platform ? () => void signOut() : null}
+              switcher={
+                platform ? null : (
+                  <label className="menu-switch">
+                    <span>Switch user (development server)</span>
+                    <select
+                      value={current.user_id}
+                      onChange={(e) => {
+                        setUserId(e.target.value);
+                        setSelection(null);
+                      }}
+                    >
+                      {[...new Set(list.map((i) => i.firm_name))].map((f) => (
+                        <optgroup key={f} label={f}>
+                          {list
+                            .filter((i) => i.firm_name === f)
+                            .map((i) => (
+                              <option key={i.user_id} value={i.user_id}>
+                                {i.name} · {roleName(i.role)}
+                              </option>
+                            ))}
+                        </optgroup>
                       ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <label className="who-select">
-              <span className="who-label">{identities.loading ? "Loading identities" : "Paste a dev token"}</span>
-              <input
-                value={pasted}
-                onChange={(e) => setPasted(e.target.value.trim())}
-                placeholder="eyJhbGciOi…"
-                spellCheck={false}
-              />
-            </label>
-          )}
-          {current && current.firm_name !== "Pasted token" && (
-            <span className="who-firm">{current.firm_name}</span>
+                    </select>
+                  </label>
+                )
+              }
+            />
           )}
         </div>
       </header>
+      {!online && (
+        <div className="offline" role="alert">
+          Cannot reach Dataviv AI OS. Changes you make now may not be saved. Trying again every 15 seconds…
+        </div>
+      )}
 
       {!current && platform ? (
         <SignIn onSignedIn={setUser} />
       ) : !current ? (
         <div className="boot">
-          <h1>Choose who you are</h1>
-          <p>
-            The console signs every request with a dev token for a seeded user.{" "}
-            {identities.error
-              ? `Identities could not be loaded (${identities.error}). Run the seed script, check DATAVIV_ENV=dev, or paste a token from its output above.`
-              : "Loading identities from the API…"}
-          </p>
+          <h1>Sign in</h1>
+          {identities.loading ? (
+            <p className="muted">Loading…</p>
+          ) : (
+            <>
+              <p>
+                This is a development server without single sign-on, and its test users could not be loaded
+                {identities.error ? ` (${identities.error})` : ""}. Paste a development access token to continue.
+              </p>
+              <input
+                className="boot-token"
+                value={pasted}
+                onChange={(e) => setPasted(e.target.value.trim())}
+                placeholder="Access token"
+                aria-label="Access token"
+                spellCheck={false}
+              />
+            </>
+          )}
+        </div>
+      ) : view === "firm" && current.role === "admin" ? (
+        <div className="dates-shell" key={current.user_id}>
+          <main className="work">
+            <div className="work-head ct-page-head">
+              <h1 className="work-title">Firm overview</h1>
+              <p className="work-meta">Contract work across the whole firm, for administrators</p>
+            </div>
+            <div className="work-body">
+              <Overview matterId={null} firm />
+            </div>
+          </main>
         </div>
       ) : view === "studio" ? (
         <DraftingStudio who={current} key={current.user_id} />
@@ -189,7 +199,11 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
           <main className="work">
             <div className="work-head ct-page-head">
               <h1 className="work-title">Contracts &amp; deadlines</h1>
-              <p className="work-meta">Every matter {current.name} can open</p>
+              <p className="work-meta">
+                {current.role === "admin"
+                  ? "Every matter in the firm, read only, except where an ethical wall keeps you out"
+                  : `Every matter ${current.name} can open, and contracts shared with ${current.name}`}
+              </p>
             </div>
             <div className="work-body">
               <ContractsBoard matterId={null} onInspect={setSelection} onChanged={() => setDatesRev((r) => r + 1)} />
@@ -237,7 +251,6 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
           )}
         </div>
       )}
-      {current && <RequestLog />}
     </div>
   );
 }

@@ -331,9 +331,6 @@ function DocView(props: {
             {d ? (
               <>
                 {d.template_name} · {d.created_by.name} · {when(d.created_at)}
-                {d.model && <> · {d.model}</>}
-                {d.output_tokens != null && <> · {d.output_tokens.toLocaleString()} tokens</>}
-                {d.latency_ms != null && <> · {(d.latency_ms / 1000).toFixed(0)} s</>}
               </>
             ) : (
               "Starting…"

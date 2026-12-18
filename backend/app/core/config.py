@@ -203,6 +203,23 @@ class Settings(BaseSettings):
         """An empty value (e.g. passed through docker compose as ${VAR:-}) means "not set"."""
         return None if isinstance(v, str) and not v.strip() else v
 
+    # Reminder e-mails (Step 10): each morning, everyone with deadlines in their reminder window or overdue gets one
+    # digest. none = off; fake = kept in memory (tests); smtp = sent through the firm's mail server.
+    mail_backend: Literal["none", "fake", "smtp"] = "none"
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str | None = None  # e.g. "Dataviv AI OS <deadlines@firm.in>"
+    smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
+    reminder_hour: int = Field(default=8, ge=0, le=23)  # India time; digests go out from this hour
+    app_url: str | None = None  # the app's address, for the link in each e-mail
+
+    @field_validator("smtp_host", "smtp_username", "smtp_password", "smtp_from", "app_url", mode="before")
+    @classmethod
+    def _blank_mail_is_unset(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
     esign_timeout_seconds: float = 30.0
     esign_poll_seconds: float = 60.0  # how often open envelopes are checked when no callback arrives
 

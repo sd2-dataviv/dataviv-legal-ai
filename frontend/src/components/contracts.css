@@ -190,12 +190,6 @@
 .view-switch button {
   white-space: nowrap;
 }
-@media (max-width: 1280px) {
-  .topbar .brand-sub,
-  .topbar .who-firm {
-    display: none;
-  }
-}
 @media (max-width: 1060px) {
   .topbar {
     flex-wrap: wrap;
@@ -206,4 +200,53 @@
   .dates-shell:has(.inspector) {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Saved views and sharing one contract (Step 10) */
+.ct-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ct-views-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ct-views-form input[type="text"],
+.ct-views-form input:not([type]) {
+  width: 160px;
+}
+.ct-views .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.ct-head .toolbar-gap {
+  flex: 1;
+}
+.ct-share {
+  margin: 16px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.ct-share h3 {
+  margin: 0 0 6px;
+}
+.ct-share-list {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+.ct-share-form {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ct-share-form input {
+  flex: 1;
+  min-width: 180px;
 }

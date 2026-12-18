@@ -14,6 +14,9 @@ Kind = Literal[
 PersonKind = Literal["payment", "obligation", "hearing", "filing", "reply", "limitation", "other"]
 Status = Literal["open", "done", "dismissed"]
 Urgency = Literal["overdue", "soon", "later", "closed"]
+# edit/read: on the matter; firm_admin: a firm admin off the matter; shared: shared with you alone (both read only,
+# and neither opens the matter's documents)
+Access = Literal["edit", "read", "firm_admin", "shared"]
 
 
 class Person(BaseModel):
@@ -85,6 +88,7 @@ class ContractOut(BaseModel):
     confirmed_at: datetime | None
     updated_at: datetime
     can_edit: bool
+    access: Access
 
 
 class DeadlineCreate(BaseModel):
@@ -141,8 +145,24 @@ class DeadlineOut(BaseModel):
     can_edit: bool
 
 
+class ShareIn(BaseModel):
+    user_id: uuid.UUID
+    note: str | None = Field(default=None, max_length=1000, description="Why they need it; shown to them")
+
+
+class ShareOut(BaseModel):
+    user: Person
+    email: str
+    note: str | None
+    shared_by: Person
+    created_at: datetime
+
+
 class ContractDetail(ContractOut):
     deadlines: list[DeadlineOut]
+    shares: list[ShareOut] = Field(
+        default_factory=list, description="People off the matter who may read it; shown to the matter team"
+    )
 
 
 class Summary(BaseModel):
@@ -194,3 +214,31 @@ class ScanStatus(BaseModel):
     job: ScanJob | None
     problems: list[ScanProblem]
     can_edit: bool
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=3, max_length=1000)
+    matter_id: uuid.UUID | None = Field(
+        default=None, description="One matter. Default: every matter you can open"
+    )
+
+
+class AskSource(BaseModel):
+    ref: str = Field(description="As cited in the answer, e.g. S2")
+    contract_id: uuid.UUID
+    title: str
+    matter_id: uuid.UUID
+    matter_title: str
+    state: State
+    expiry_date: date | None
+    notice_deadline: date | None
+
+
+class AskOut(BaseModel):
+    answer: str = Field(description="Plain text; contracts are cited as [S1]")
+    sources: list[AskSource] = Field(description="The contracts the answer cites, in order")
+    considered: int = Field(description="Contracts the model read")
+    total: int = Field(description="Contracts on the register you can open")
+    model: str | None
+    note: str | None = Field(description="Set when the register was too long to read whole")
+    odd_dates: list[date] = Field(description="Dates in the answer that no cited contract holds: check them")

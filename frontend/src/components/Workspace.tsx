@@ -89,14 +89,10 @@ export function Workspace(props: {
 
       <div className="work-body">
         {props.matterId && matter.status === 404 && (
-          <Empty title={`${props.who.name} cannot see this matter`}>
-            <p>
-              The API answered <code>404 Not found</code> for matter <code className="id">{props.matterId.slice(0, 8)}</code>.
-              Matters behind an ethical wall, in another firm, or without your membership look exactly like matters that
-              do not exist, so nothing leaks (ADR-007).
-            </p>
+          <Empty title="This matter is not available">
+            <p>It may have been closed or removed, or you are no longer on it. Ask the matter lead if you need access.</p>
             <button className="btn" onClick={props.onClearMatter}>
-              Clear selection
+              Back to your matters
             </button>
           </Empty>
         )}

@@ -5,7 +5,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from app.modules.contracts.ask import cited, odd_dates, pick
+from app.modules.contracts.ask import brackets, cited, odd_dates, pick
 from app.modules.contracts.dates import today
 from app.modules.contracts.schemas import ContractOut
 from tests.conftest import World
@@ -147,6 +147,13 @@ def _contract(title: str, end: date | None, **kw: Any) -> ContractOut:
 def test_citations_are_read_in_order_once() -> None:
     assert cited("Two leases [S2], [S1] and again [S2, S3]. Not [X1].") == ["S2", "S1", "S3"]
     assert cited("Nothing cited.") == []
+
+
+def test_citations_in_round_brackets_count_too() -> None:
+    # gpt-oss sometimes writes (S3) although the prompt asks for [S3]
+    answer = brackets("Saket showroom lease (S3) ends 14 Feb 2027; also (S1, S2). Rent (plus GST) is due.")
+    assert answer == "Saket showroom lease [S3] ends 14 Feb 2027; also [S1, S2]. Rent (plus GST) is due."
+    assert cited(answer) == ["S3", "S1", "S2"]
 
 
 def test_a_date_no_cited_contract_holds_is_flagged() -> None:

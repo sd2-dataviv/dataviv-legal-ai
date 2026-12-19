@@ -32,6 +32,7 @@ STATE_LABEL = {
 RENEWAL_LABEL = {"auto": "Automatic", "option": "By agreement", "none": "No renewal"}
 _CITE = re.compile(r"\[([^\]]*S\d+[^\]]*)\]")
 _REF = re.compile(r"S\d+")
+_PAREN_CITE = re.compile(r"\((\s*S\d+(?:\s*[,;]\s*S\d+)*\s*)\)")
 _WORD = re.compile(r"[a-z0-9]{3,}")
 _SPACES = re.compile(r"[\u00a0\u2007\u2009\u202f]")
 
@@ -89,6 +90,12 @@ def pick(contracts: list[ContractOut], question: str) -> list[ContractOut]:
     return [c for _, c in ranked[:MAX_CONTRACTS]]
 
 
+def brackets(answer: str) -> str:
+    """Models sometimes cite "(S3)" or "(S1, S2)" despite being asked for [S3]: write those as [..] so they
+    count as citations and link to their contracts. Other words in parentheses are left alone."""
+    return _PAREN_CITE.sub(lambda m: f"[{m[1].strip()}]", answer)
+
+
 def cited(answer: str) -> list[str]:
     out: list[str] = []
     for group in _CITE.findall(answer):
@@ -144,7 +151,7 @@ async def ask(db: AsyncSession, p: Principal, body: AskIn) -> AskOut:
         if e.status == 429:
             raise TooManyRequests(str(e)) from e
         raise Unavailable(str(e)) from e
-    answer = completion.text.strip() or "The model gave no answer. Try again."
+    answer = brackets(completion.text.strip()) or "The model gave no answer. Try again."
     used = [r for r in cited(answer) if r in refs]
     sources = [
         AskSource(

@@ -79,7 +79,10 @@ export function Workspace(props: {
               aria-selected={active === t.id}
               className={`tab ${active === t.id ? "is-on" : ""}`}
               disabled={t.id !== "search" && !hasMatter}
-              onClick={() => setTab(t.id)}
+              onClick={() => {
+                setTab(t.id);
+                props.onInspect(null); // the side panel showed something from the tab being left
+              }}
             >
               {t.name}
             </button>

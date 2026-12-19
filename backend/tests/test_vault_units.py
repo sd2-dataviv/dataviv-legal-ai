@@ -69,6 +69,18 @@ def test_unsupported_and_bad_docx() -> None:
         (AGREEMENT, "agreement"),
         ("Dear Sir,\nPlease find the draft attached.", "correspondence"),
         ("Shopping list: rice, dal", "other"),
+        # An order that directs a written statement to be filed is still an order
+        (
+            "IN THE HIGH COURT OF DELHI AT NEW DELHI\nCS(COMM) 518/2026\nORDER dated 04.12.2026\n"
+            "1. The written statement be filed on or before 11 January 2027.",
+            "order",
+        ),
+        # "Order XXXIX Rule 1" in an application's title is a provision, not the document's heading
+        ("APPLICATION UNDER\nORDER XXXIX RULE 1 AND 2 CPC\non behalf of the petitioner", "petition"),
+        (
+            "WRITTEN STATEMENT UNDER ORDER VIII RULE 1 CPC\nThe order dated 01.03.2026 is noted.",
+            "written_statement",
+        ),
     ],
 )
 def test_classify(text: str, expected: str) -> None:

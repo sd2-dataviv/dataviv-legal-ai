@@ -51,8 +51,16 @@ _RULES: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+# A court's own heading near the top decides first: an order often directs that a written statement or an
+# affidavit "be filed", which the rules below would otherwise take as the document's type. "Order XXXIX Rule 1"
+# names a provision of the CPC, not a heading.
+_HEADING = re.compile(r"^\s*(order|judg(?:e)?ment)\b(?!\s+(?:[ivxlcdm]+|\d+)\b)", re.I | re.M)
+
+
 def classify(text: str) -> str:
     head = text[:2000]
+    if m := _HEADING.search(head[:600]):
+        return "order" if m[1].lower() == "order" else "judgment"
     for doc_type, pattern in _RULES:
         if pattern.search(head):
             return doc_type

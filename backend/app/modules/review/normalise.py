@@ -12,6 +12,7 @@ import unicodedata
 from datetime import date
 
 from app.modules.assistant.verify import figures
+from app.modules.contracts.dates import find_dates
 
 _MONTHS = {
     m: i + 1
@@ -144,6 +145,21 @@ def quote_in(quote: str, passage: str) -> bool:
     return bool(parts) and all(p in flat for p in parts)
 
 
+_DATEISH = re.compile(r"\b\d{1,4}[./-]\d{1,2}[./-]\d{2,4}\b")
+
+
+def _drop_known_dates(answer: str, passage: str) -> str:
+    """Leave out of the figure check each numeric date in the answer that the passage states in any form
+    ("2024-02-02" against "2nd February 2024"); its parts would otherwise be looked for digit by digit."""
+    have = set(find_dates(passage))
+
+    def keep(m: re.Match[str]) -> str:
+        days = find_dates(m[0])
+        return " " if days and all(d in have for d in days) else m[0]
+
+    return _DATEISH.sub(keep, answer)
+
+
 def check(answer: str, quote: str, passage: str) -> tuple[bool, str | None]:
     """Is the answer backed by its quote and passage? → (verified, flag)."""
     if not quote.strip():
@@ -151,7 +167,7 @@ def check(answer: str, quote: str, passage: str) -> tuple[bool, str | None]:
     if not quote_in(quote, passage):
         return False, "The quote does not appear word for word in the cited passage"
     have = set(figures(passage))
-    missing = [f for f in figures(answer) if f not in have]
+    missing = [f for f in figures(_drop_known_dates(answer, passage)) if f not in have]
     if missing:
         return False, f"{', '.join(missing[:3])} not found in the cited passage"
     return True, None

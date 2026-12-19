@@ -172,7 +172,12 @@ class DocuSign:
         try:
             return Path(path).read_text(encoding="utf-8") if path else ""
         except OSError as exc:
-            raise ESignError(f"Cannot read the DocuSign private key file: {exc}", fixable=True) from exc
+            # The server's file path stays in the log; people see only what to fix
+            log.warning("cannot read the DocuSign private key file %s: %s", path, exc)
+            raise ESignError(
+                "The DocuSign private key file cannot be read on the server. Check DATAVIV_DOCUSIGN_PRIVATE_KEY_PATH.",
+                fixable=True,
+            ) from exc
 
     def _assertion(self) -> str:
         import jwt  # pyjwt; RS256 needs the 'cryptography' package

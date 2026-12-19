@@ -50,7 +50,8 @@ export function SignaturePanel(props: {
   return (
     <div className="sig-panel">
       {status.error && <ErrorNote>{status.error}</ErrorNote>}
-      {st && <ProviderNote st={st} />}
+      {/* A provider that is not set up matters only before the first sending or while an envelope is out */}
+      {st && (st.ready || d.signatures.length === 0 || !!open) && <ProviderNote st={st} admin={props.who.role === "admin"} />}
       {!d.approved_version_no && (
         <p className="muted">Only an approved version can be signed. Ask the matter lead or a partner to approve the draft first.</p>
       )}
@@ -88,11 +89,16 @@ export function SignaturePanel(props: {
   );
 }
 
-function ProviderNote({ st }: { st: ESignStatus }) {
+function ProviderNote({ st, admin }: { st: ESignStatus; admin: boolean }) {
   if (!st.ready) {
     return (
       <div className="note note-warn">
-        <p>E-signature is not available: {st.detail}</p>
+        {/* What to fix is for the firm administrator; everyone else is told whom to ask */}
+        <p>
+          {admin
+            ? `E-signature is not available: ${st.detail}`
+            : "E-signature is not set up yet. Ask your firm administrator to connect DocuSign."}
+        </p>
         {st.consent_url && (
           <p>
             <a href={st.consent_url} target="_blank" rel="noreferrer">

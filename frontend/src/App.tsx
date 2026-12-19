@@ -129,6 +129,8 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
                       onChange={(e) => {
                         setUserId(e.target.value);
                         setSelection(null);
+                        setMatterId(null); // another person may not be able to open the matter that was open
+
                       }}
                     >
                       {[...new Set(list.map((i) => i.firm_name))].map((f) => (

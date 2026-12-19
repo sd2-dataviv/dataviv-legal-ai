@@ -88,7 +88,11 @@ function Dashboard({ d }: { d: Insights }) {
   return (
     <>
       <div className="in-tiles">
-        <Stat n={d.contracts} name={d.scope === "firm" ? `contracts in ${d.matters} matters` : "contracts"} />
+        <Stat
+          n={d.contracts}
+          name={d.scope === "firm" ? "contracts in the firm" : "contracts"}
+          sub={d.scope === "firm" ? `The firm has ${d.matters} ${d.matters === 1 ? "matter" : "matters"}` : undefined}
+        />
         <Stat n={ending} name="ending soon or to check for renewal" tone={ending ? "amber" : ""} />
         <Stat n={d.overdue} name="deadlines overdue" tone={d.overdue ? "red" : ""} sub={d.overdue_unassigned ? `${d.overdue_unassigned} with nobody assigned` : undefined} />
         <Stat n={d.next_7} name="due in the next 7 days" />
@@ -283,6 +287,8 @@ function Team({ d }: { d: Insights }) {
       {d.people_limited && (
         <p className="in-note">You see the totals and your own work. Partners and administrators see everyone's.</p>
       )}
+      {/* Nine columns: in a narrow window the table scrolls on its own, not the whole dashboard */}
+      <div className="in-team-wrap">
       <table className="table in-team">
         <thead>
           <tr>
@@ -315,6 +321,7 @@ function Team({ d }: { d: Insights }) {
           ))}
         </tbody>
       </table>
+      </div>
     </>
   );
 }
@@ -332,12 +339,16 @@ export function AskContracts(props: {
   const [question, setQuestion] = useState(props.asked.question);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Answers can take a minute or more on a busy model: show that it is still working, and for how long
+  const [secs, setSecs] = useState(0);
+  useInterval(() => setSecs((s) => s + 1), 1000, busy);
   const out = props.asked.out;
   const setOut = (o: AskAnswer) => props.onAsked({ question: question.trim(), out: o });
 
   async function ask(e: FormEvent) {
     e.preventDefault();
     if (question.trim().length < 3) return;
+    setSecs(0);
     setBusy(true);
     setErr(null);
     try {
@@ -368,6 +379,11 @@ export function AskContracts(props: {
         The AI reads the contract list (terms, dates and states), not the documents. Open a contract to see where each term
         came from.
       </p>
+      {busy && (
+        <p className="in-note" role="status">
+          Reading the register… {secs} s. Answers can take a minute or two.
+        </p>
+      )}
       {err && <ErrorNote>{err}</ErrorNote>}
       {out && (
         <div className="in-answer">

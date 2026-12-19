@@ -34,6 +34,11 @@ def test_review_normalisation() -> None:
     )
     assert check("Rs. 7,00,000", "demands payment of Rs. 5,00,000", passage)[0] is False
     assert check("x", "pays nothing at all", passage)[0] is False
+    # A date normalised to ISO is matched as a date, not digit by digit; a wrong date is still caught
+    deed = "This Lease Deed is executed at New Delhi on 2nd February 2024 between the parties."
+    assert check("2024-02-02", "executed at New Delhi on 2nd February 2024", deed) == (True, None)
+    assert check("02.02.2024", "executed at New Delhi on 2nd February 2024", deed) == (True, None)
+    assert check("2024-02-03", "executed at New Delhi on 2nd February 2024", deed)[0] is False
 
 
 def test_scoring_rules() -> None:

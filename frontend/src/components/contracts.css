@@ -190,12 +190,6 @@
 .view-switch button {
   white-space: nowrap;
 }
-@media (max-width: 1060px) {
-  .topbar {
-    flex-wrap: wrap;
-    gap: 10px 16px;
-  }
-}
 @media (max-width: 1180px) {
   .dates-shell:has(.inspector) {
     grid-template-columns: minmax(0, 1fr);

@@ -316,3 +316,6 @@
   font-size: 12px;
   margin-left: 6px;
 }
+.in-team-wrap {
+  overflow-x: auto;
+}

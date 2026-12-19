@@ -184,6 +184,8 @@ async def test_every_private_route_needs_a_signed_in_person() -> None:
         "/v1/dev/identities",  # off outside local dev
         "/v1/dev/token",
         "/v1/esign/docusign/connect",  # signed by DocuSign
+        "/v1/guest",  # guest links (C4): the link's own token, checked against its hash
+        "/v1/guest/comments",
     }
 
     def needs_principal(route: APIRoute) -> bool:

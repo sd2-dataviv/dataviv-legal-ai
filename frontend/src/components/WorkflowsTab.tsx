@@ -13,9 +13,17 @@ import {
   type WorkflowStep,
   type WorkflowSummary,
 } from "../api";
+import { clausesApi } from "../clauses-api";
 import { useInterval, useLoad } from "../hooks";
 import type { Selection } from "./Inspector";
 import { Empty, ErrorNote } from "./ui";
+
+/** The firm's playbooks. Asking the clause library first gives a new firm its starter set (gap C7). */
+const firmPlaybooks = () =>
+  clausesApi
+    .playbooks()
+    .catch(() => [])
+    .then(() => api.playbooks());
 
 const RUN_TEXT: Record<RunStatus, string> = {
   queued: "Queued",
@@ -50,7 +58,6 @@ const POSITION_TEXT: Record<string, string> = {
   missing: "Missing",
 };
 const live = (s: RunStatus) => s === "queued" || s === "running";
-const money = (n: number) => (n ? `$${n.toFixed(4)}` : "$0");
 
 type View = { kind: "run"; id: string } | { kind: "start" } | { kind: "playbooks" } | null;
 
@@ -192,7 +199,7 @@ function InputsForm(props: {
 }) {
   const docs = useLoad(() => api.documents(props.matterId), [props.matterId]);
   const needsBook = props.flow.inputs.some((i) => i.type === "playbook");
-  const books = useLoad(needsBook ? () => api.playbooks() : null, [needsBook]);
+  const books = useLoad(needsBook ? firmPlaybooks : null, [needsBook]);
   const [values, setValues] = useState<Record<string, unknown>>(() =>
     Object.fromEntries(props.flow.inputs.map((i) => [i.key, i.default ?? (i.type === "documents" ? [] : "")])),
   );
@@ -359,7 +366,6 @@ function RunView(props: {
           <h2 className="flow-title">{r.name}</h2>
           <p className="muted">
             Started by {r.created_by.name} · {when(r.created_at)}
-            <span title={`${(r.input_tokens + r.output_tokens).toLocaleString("en-GB")} tokens`}> · AI cost {money(r.cost_usd)}</span>
           </p>
         </div>
         <span className={`run-chip run-${r.status}`}>{RUN_TEXT[r.status]}</span>
@@ -396,11 +402,6 @@ function RunView(props: {
               <strong>{s.title}</strong>
               <span className="muted">{KIND_TEXT[s.type] ?? s.type}</span>
               <span className={`tl-status st-${s.status}`}>{STEP_TEXT[s.status]}</span>
-              {s.model && (
-                <span className="muted tl-cost" title={`${s.model} · ${s.input_tokens + s.output_tokens} tokens`}>
-                  {money(s.cost_usd)}
-                </span>
-              )}
             </div>
             {s.error && <p className="cell-error">{s.error}</p>}
             {(s.status === "done" || s.status === "waiting" || s.type === "approval") && (
@@ -660,7 +661,7 @@ const EMPTY_CLAUSE: Clause = { key: "", title: "", question: "", preferred: "", 
 
 function Playbooks(props: { canManage: boolean }) {
   const [rev, setRev] = useState(0);
-  const books = useLoad(() => api.playbooks(), [rev]);
+  const books = useLoad(firmPlaybooks, [rev]);
   const templates = useLoad(() => api.playbookTemplates(), []);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);

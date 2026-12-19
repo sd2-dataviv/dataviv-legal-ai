@@ -35,6 +35,21 @@ class DocumentOut(BaseModel):
     current_version_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+    doc_type_source: str = Field(
+        default="auto", description="manual = a person set the type; reading the document again keeps it"
+    )
+    doc_type_set_at: datetime | None = None
+    ocr_ready: bool = Field(
+        default=False, description="A text reader (OCR) is set up, so scanned pages can be read again"
+    )
+
+
+class DocTypeIn(BaseModel):
+    doc_type: str = Field(min_length=1, max_length=40, description="One of the document types")
+
+
+class ReprocessOut(BaseModel):
+    job_id: uuid.UUID
 
 
 class VersionOut(BaseModel):

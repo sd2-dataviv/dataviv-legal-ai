@@ -25,7 +25,8 @@ export type CheckRow = {
   suggested_wording: string;
 };
 export type ClauseCheck = {
-  draft_id: string;
+  draft_id: string | null;
+  studio_document_id: string | null;
   playbook_id: string;
   playbook_name: string;
   playbook_version: number;
@@ -35,6 +36,16 @@ export type ClauseCheck = {
   model: string;
   checked_chars: number;
   truncated: boolean;
+};
+
+/** A playbook to check against (GET /v1/clauses/playbooks; a new firm gets the starter set). */
+export type PlaybookBrief = {
+  id: string;
+  name: string;
+  contract_type: string;
+  description: string | null;
+  clauses: number;
+  version: number;
 };
 
 async function json<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -51,4 +62,9 @@ export const clausesApi = {
   starter: () => json<LibraryClause[]>("POST", "/v1/clauses/starter"),
   check: (draftId: string, playbook_id: string, side: string) =>
     json<ClauseCheck>("POST", `/v1/drafts/${draftId}/clause-check`, { playbook_id, side }),
+  /** Any text: the studio's editor, a contract, pasted wording. */
+  checkText: (body: { text: string; playbook_id: string; side: string; studio_document_id?: string | null; label?: string }) =>
+    json<ClauseCheck>("POST", "/v1/clauses/check", body),
+  playbooks: () => json<PlaybookBrief[]>("GET", "/v1/clauses/playbooks"),
+  addStarterPlaybooks: () => json<PlaybookBrief[]>("POST", "/v1/clauses/starter-playbooks"),
 };

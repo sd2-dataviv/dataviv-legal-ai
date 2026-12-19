@@ -32,9 +32,11 @@ from app.core.config import get_settings
 from app.core.errors import Conflict, Forbidden, NotFound, Unauthorised, Unavailable, Unprocessable
 from app.core.esign import DocumentIn, ESignBackend, ESignError, FakeESign
 from app.core.models import User
-from app.core.permissions import MANAGER_ROLES
+from app.core.notify import notify
+from app.core.permissions import MANAGER_ROLES, require_matter_open
 from app.core.security import Principal
 from app.db.session import get_engine, tenant_session
+from app.modules.contracts import lifecycle
 from app.modules.drafts import service as drafts
 from app.modules.drafts.models import Draft
 from app.modules.drafts.schemas import Person, SignatureOut, SignerOut
@@ -187,6 +189,7 @@ async def send(db: AsyncSession, p: Principal, draft_id: uuid.UUID, body: Signat
     draft, role = await drafts._draft(db, p, draft_id, lock=True)
     if role not in MANAGER_ROLES:
         raise Forbidden("Only the matter lead or a partner on the matter can send a draft for signature")
+    await require_matter_open(db, draft.matter_id)
     if not draft.approved_version_no:
         raise Conflict(
             "Only an approved draft can be sent for signature. Ask a lead or partner to approve it first."
@@ -332,6 +335,11 @@ async def _sync(db: AsyncSession, req: SignatureRequest, actor: Principal) -> No
     req.status = new
     req.updated_at = now
     await db.flush()
+    if new == "completed" and before != "completed":
+        # A signed contract joins the register with its signed copy, and is read for dates (gap A2)
+        await lifecycle.on_signed(db, req, draft)
+    if new != before and new in ("completed", "declined", "voided"):
+        await _tell(db, req, draft, new)
     if new != before:
         action = {
             "completed": "draft.signed",
@@ -354,6 +362,32 @@ async def _sync(db: AsyncSession, req: SignatureRequest, actor: Principal) -> No
                 },
             )
         drafts._changed(db, draft, actor, "signature")
+
+
+async def _tell(db: AsyncSession, req: SignatureRequest, draft: Draft, status: str) -> None:
+    """The person who sent it and the draft's author hear that it was signed, declined or voided (gap C5)."""
+    what = {"completed": "was signed by everyone", "declined": "was declined", "voided": "was voided"}[status]
+    reason = None
+    if status != "completed":
+        declined = await db.scalar(
+            select(SignatureSigner).where(
+                SignatureSigner.request_id == req.id, SignatureSigner.status == "declined"
+            )
+        )
+        reason = (declined.declined_reason if declined else None) or req.voided_reason
+    await notify(
+        db,
+        req.firm_id,
+        {req.sent_by, draft.created_by},
+        {
+            "completed": "draft.signed",
+            "declined": "draft.signature_declined",
+            "voided": "draft.signature_voided",
+        }[status],
+        f"“{draft.title}” (version {req.version_no}) {what}",
+        reason,
+        f"/matters/{draft.matter_id}/drafts/{draft.id}",
+    )
 
 
 async def refresh(db: AsyncSession, p: Principal, request_id: uuid.UUID) -> SignatureOut:

@@ -30,7 +30,7 @@ def enabled() -> bool:
     s = get_settings()
     if s.mail_backend == "fake":
         return True
-    return s.mail_backend == "smtp" and bool(s.smtp_host and s.smtp_from)
+    return s.mail_backend in ("smtp", "auto") and bool(s.smtp_host and s.smtp_from)
 
 
 def _send_smtp(m: Mail) -> None:

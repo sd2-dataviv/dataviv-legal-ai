@@ -8,8 +8,10 @@ from app.api.deps import DB, CurrentPrincipal
 from app.modules.vault import service
 from app.modules.vault.schemas import (
     ChunkOut,
+    DocTypeIn,
     DocumentDetail,
     DocumentOut,
+    ReprocessOut,
     SearchRequest,
     SearchResponse,
     SearchStatus,
@@ -42,18 +44,40 @@ async def list_documents(
     doc_status: Annotated[str | None, Query(alias="status")] = None,
 ) -> list[DocumentOut]:
     docs = await service.list_documents(db, p, matter_id, doc_type, doc_status)
-    return [DocumentOut.model_validate(d) for d in docs]
+    return [_out(d) for d in docs]
+
+
+def _out(doc: object) -> DocumentOut:
+    return DocumentOut.model_validate(doc).model_copy(update={"ocr_ready": service.ocr_ready()})
 
 
 @router.get("/v1/documents/{document_id}", response_model=DocumentDetail)
 async def get_document(document_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> DocumentDetail:
     doc, versions, n, semantic = await service.document_detail(db, p, document_id)
     return DocumentDetail(
-        **DocumentOut.model_validate(doc).model_dump(),
+        **_out(doc).model_dump(),
         versions=[VersionOut.model_validate(v) for v in versions],
         chunk_count=n,
         semantic_chunks=semantic,
     )
+
+
+@router.put("/v1/documents/{document_id}/type", response_model=DocumentOut)
+async def set_document_type(
+    document_id: uuid.UUID, body: DocTypeIn, p: CurrentPrincipal, db: DB
+) -> DocumentOut:
+    """Correct the document's type (anyone on the matter except viewers). Audited; reading the document again
+    keeps the corrected type."""
+    return _out(await service.set_document_type(db, p, document_id, body.doc_type))
+
+
+@router.post(
+    "/v1/documents/{document_id}/reprocess", response_model=ReprocessOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def reprocess_document(document_id: uuid.UUID, p: CurrentPrincipal, db: DB) -> ReprocessOut:
+    """Read the current version again, e.g. once a text reader (OCR) is set up for scanned pages. Poll
+    `GET /v1/jobs/{job_id}`."""
+    return ReprocessOut(job_id=await service.reprocess(db, p, document_id))
 
 
 @router.get("/v1/documents/{document_id}/download")

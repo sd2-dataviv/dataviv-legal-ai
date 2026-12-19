@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Identity } from "../api";
 import { useLoad } from "../hooks";
 import type { Selection } from "./Inspector";
@@ -16,6 +16,9 @@ import { Empty, ErrorNote } from "./ui";
 
 type Tab = "assistant" | "drafts" | "review" | "dates" | "workflows" | "agents" | "documents" | "upload" | "people" | "search";
 
+/** Open a tab (and a draft) from elsewhere, e.g. a notification; `n` changes on every request. */
+export type OpenRequest = { tab: "drafts" | "workflows" | "agents"; draftId: string | null; n: number };
+
 export function Workspace(props: {
   matterId: string | null;
   who: Identity;
@@ -25,9 +28,15 @@ export function Workspace(props: {
   onInspect: (s: Selection) => void;
   onClearMatter: () => void;
   selection: Selection;
+  open?: OpenRequest | null;
 }) {
-  const [tab, setTab] = useState<Tab>(props.matterId ? "assistant" : "search");
-  const [openDraft, setOpenDraft] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>(props.open?.tab ?? (props.matterId ? "assistant" : "search"));
+  const [openDraft, setOpenDraft] = useState<string | null>(props.open?.draftId ?? null);
+  useEffect(() => {
+    if (!props.open) return;
+    setTab(props.open.tab);
+    if (props.open.draftId) setOpenDraft(props.open.draftId);
+  }, [props.open]);
   const awaiting = useLoad(() => api.awaitingMe(), [props.matterId, tab]);
   const toApprove = (awaiting.data ?? []).filter((x) => x.matter_id === props.matterId).length;
   const approvals = useLoad(() => api.approvals(true), [props.matterId, tab]);
@@ -56,7 +65,14 @@ export function Workspace(props: {
       <div className="work-head">
         {matter.data ? (
           <>
-            <h1 className="work-title">{matter.data.title}</h1>
+            <h1 className="work-title">
+              {matter.data.title}
+              {matter.data.status === "closed" && (
+                <span className="tag tag-closed" title="Closed: read only until the matter lead reopens it">
+                  Closed
+                </span>
+              )}
+            </h1>
             <p className="work-meta">
               {matter.data.client_name}
               {matter.data.forum && <> · {matter.data.forum}</>}
@@ -119,7 +135,13 @@ export function Workspace(props: {
           <ReviewTab key={props.matterId} matterId={props.matterId!} onInspect={props.onInspect} />
         )}
         {active === "dates" && hasMatter && (
-          <ContractsBoard key={props.matterId} matterId={props.matterId!} onInspect={props.onInspect} onChanged={props.onDatesChanged} />
+          <ContractsBoard
+            key={props.matterId}
+            matterId={props.matterId!}
+            who={props.who}
+            onInspect={props.onInspect}
+            onChanged={props.onDatesChanged}
+          />
         )}
         {active === "workflows" && hasMatter && (
           <WorkflowsTab

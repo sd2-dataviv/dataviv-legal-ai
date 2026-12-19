@@ -116,7 +116,11 @@ def test_contract_states() -> None:
     assert state(NOW - timedelta(days=1), "auto") == "check_renewal"
     assert state(None) == "no_end_date"
     assert state(NOW + timedelta(days=200), ended=NOW) == "terminated"
-    assert state(NOW + timedelta(days=200), ended=NOW + timedelta(days=5)) == "active"
+    # terminated from a later day: it ends then, and is ending soon until it does (gap B3)
+    assert state(NOW + timedelta(days=200), ended=NOW + timedelta(days=5)) == "expiring"
+    assert state(NOW + timedelta(days=400), ended=NOW + timedelta(days=200)) == "active"
+    assert state(NOW - timedelta(days=1), "auto", ended=NOW + timedelta(days=5)) == "expiring"
+    assert contract_state(NOW, None, None, NOW, 90, "in_review") == "pending"
 
 
 # --------------------------------------------------------------------------- reading terms
@@ -393,3 +397,20 @@ def test_calendar_lines_fold_without_breaking_hindi() -> None:
     parts = _fold(line).split("\r\n")
     assert len(parts) > 1 and all(len(x.encode()) <= 75 for x in parts)
     assert parts[0] + "".join(x[1:] for x in parts[1:]) == line
+
+
+def test_first_guesses_at_type_and_counterparty() -> None:
+    from app.modules.contracts.lifecycle import guess_counterparty, guess_type
+
+    assert guess_type("Brightloom IT services agreement") == "services"
+    assert guess_type("Leave and licence agreement - Saket") == "lease"
+    assert guess_type("Parking licence (dummy)") == "licence"
+    assert guess_type("Mutual NDA", None) == "nda"
+    assert guess_type("Courier contract 2025") == "services"
+    assert guess_type("Office furniture") is None
+    parties = "Kalpana Handlooms LLP and Brightloom Tech Solutions Pvt. Ltd."
+    assert (
+        guess_counterparty(parties, "Kalpana Handlooms LLP (dummy)") == "Brightloom Tech Solutions Pvt. Ltd"
+    )
+    assert guess_counterparty(parties, "Someone else") is None  # both are strangers: do not guess
+    assert guess_counterparty("Kalpana Handlooms LLP", "Kalpana Handlooms LLP") is None

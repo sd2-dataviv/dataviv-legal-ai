@@ -3,6 +3,11 @@
 
 import { saveFrom, send, ApiError } from "./api";
 
+/** True when a save was refused because someone saved a newer version first. */
+export function isEditConflict(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409 && err.title === "Edit conflict";
+}
+
 export type StudioField = { key: string; label: string; hint: string; required: boolean; long: boolean };
 
 export type StudioTemplate = {
@@ -32,7 +37,33 @@ export type StudioDoc = {
   created_at: string;
   updated_at: string;
   versions: number;
+  /** In a matter: its members see it. Otherwise only the owner and the people it is shared with. */
+  matter_id: string | null;
+  matter_title: string | null;
+  owner: StudioPerson | null;
+  shared: boolean;
+  /** Bumped on every saved hand edit; send it back as base_version when saving. */
+  edit_version: number;
+  edited_by: StudioPerson | null;
+  edited_at: string | null;
+  can_edit: boolean;
+  /** May delete, move or share it. */
+  can_manage: boolean;
 };
+
+export type StudioSave = {
+  version_no: number;
+  title: string;
+  chars: number;
+  note: string;
+  saved_by: StudioPerson;
+  saved_at: string;
+  current: boolean;
+};
+export type StudioSaveDetail = StudioSave & { content: string };
+
+export type ShareAccess = "view" | "edit";
+export type StudioShare = { user: StudioPerson; access: ShareAccess; created_at: string };
 
 export type StudioRevision = {
   id: string;
@@ -60,6 +91,17 @@ export type GenerateBody = {
   inputs: Record<string, string>;
   instructions: string;
   model?: string | null;
+  matter_id?: string | null;
+};
+
+export type StudioUpdate = {
+  title?: string;
+  content?: string;
+  /** The edit_version the text was opened at: a 409 means someone saved since. */
+  base_version?: number;
+  /** Save on top of a newer version ("keep mine"). */
+  force?: boolean;
+  matter_id?: string | null;
 };
 
 export type StudioEvent =
@@ -104,17 +146,25 @@ async function readStream(res: Response, onEvent: (e: StudioEvent) => void): Pro
 
 export const studio = {
   templates: () => json<StudioTemplate[]>("GET", "/v1/studio/templates"),
-  documents: (filters: { q?: string; template?: string; mine?: boolean } = {}) => {
+  documents: (filters: { q?: string; template?: string; mine?: boolean; matter_id?: string } = {}) => {
     const q = new URLSearchParams();
     if (filters.q) q.set("q", filters.q);
     if (filters.template) q.set("template", filters.template);
     if (filters.mine) q.set("mine", "true");
+    if (filters.matter_id) q.set("matter_id", filters.matter_id);
     const qs = q.toString();
     return json<StudioDoc[]>("GET", `/v1/studio/documents${qs ? `?${qs}` : ""}`);
   },
   document: (id: string) => json<StudioDetail>("GET", `/v1/studio/documents/${id}`),
-  update: (id: string, body: { title?: string; content?: string }) =>
-    json<StudioDetail>("PATCH", `/v1/studio/documents/${id}`, body),
+  update: (id: string, body: StudioUpdate) => json<StudioDetail>("PATCH", `/v1/studio/documents/${id}`, body),
+  saves: (id: string) => json<StudioSave[]>("GET", `/v1/studio/documents/${id}/saves`),
+  save: (id: string, n: number) => json<StudioSaveDetail>("GET", `/v1/studio/documents/${id}/saves/${n}`),
+  restore: (id: string, n: number, base_version: number, force = false) =>
+    json<StudioDetail>("POST", `/v1/studio/documents/${id}/saves/${n}/restore`, { base_version, force }),
+  shares: (id: string) => json<StudioShare[]>("GET", `/v1/studio/documents/${id}/shares`),
+  share: (id: string, userId: string, access: ShareAccess) =>
+    json<StudioShare[]>("PUT", `/v1/studio/documents/${id}/shares/${userId}`, { access }),
+  unshare: (id: string, userId: string) => json<void>("DELETE", `/v1/studio/documents/${id}/shares/${userId}`),
   remove: (id: string) => json<void>("DELETE", `/v1/studio/documents/${id}`),
   exportWord: (id: string) => saveFrom(`/v1/studio/documents/${id}/export`, "document.docx"),
 

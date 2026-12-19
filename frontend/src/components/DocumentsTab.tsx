@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, DOC_TYPES, label, when } from "../api";
+import { api, DOC_TYPES, docError, docExtra, label, scanNote, when } from "../api";
 import { useInterval, useLoad } from "../hooks";
 import type { Selection } from "./Inspector";
 import { Empty, ErrorNote, StatusChip } from "./ui";
@@ -81,9 +81,17 @@ export function DocumentsTab(props: {
               >
                 <td className="cell-title">
                   {d.title}
-                  {d.error && <small className="cell-error">{d.error}</small>}
+                  {d.error ? <small className="cell-error">{docError(d)}</small> : scanNote(d) && <small className="muted">{scanNote(d)}</small>}
                 </td>
-                <td>{label(d.doc_type)}</td>
+                <td>
+                  {label(d.doc_type)}
+                  {docExtra(d).doc_type_source === "manual" && (
+                    <small className="muted" title="Set by a person. Reading the document again keeps it.">
+                      {" "}
+                      (set by hand)
+                    </small>
+                  )}
+                </td>
                 <td>
                   <StatusChip status={d.status} pending={d.ocr_pending_pages} />
                 </td>
@@ -97,3 +105,4 @@ export function DocumentsTab(props: {
     </section>
   );
 }
+

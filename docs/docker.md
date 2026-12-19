@@ -46,6 +46,11 @@ Inside the container, the entrypoint takes these commands:
 Separate worker: `DATAVIV_RUN_WORKER_IN_API=false docker compose --profile worker up -d`. Each process
 that embeds loads bge-m3 (about 1.5 GB of RAM), so this needs more memory than the default.
 
+Scanned documents: `docker compose --profile ocr up -d` starts the `ocr` service (Tesseract, English and Hindi,
+`docker/ocr`). Set `DATAVIV_OCR_URL=http://ocr:8884` in `backend/.env` so the API uses it. Without it, scanned
+pages are kept as "not read", the document panel says so, and "Read again" reads them once OCR is set up. The
+platform deployment (`platform/docker-compose.yml`) always runs the `ocr` service and points the app at it.
+
 ## The image
 
 - Multi-stage: Node 20 builds the console; `uv` installs Python 3.12 dependencies into `/opt/venv`

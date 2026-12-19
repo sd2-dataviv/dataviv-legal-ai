@@ -22,7 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import audit
 from app.core.errors import Conflict, Forbidden, NotFound, Unprocessable
 from app.core.models import Job, User
-from app.core.permissions import EDIT_ROLES, MANAGER_ROLES, matter_role, require_matter_access
+from app.core.permissions import (
+    EDIT_ROLES,
+    MANAGER_ROLES,
+    NON_APPROVER_ROLES,
+    matter_role,
+    require_matter_access,
+)
 from app.core.security import Principal
 from app.modules.vault.models import Document
 from app.modules.workflows.models import Approval
@@ -266,6 +272,8 @@ def _summary_out(r: AgentRun, names: dict[uuid.UUID, str]) -> dict[str, Any]:
 def can_decide_agent(p: Principal, a: Approval, run: AgentRun, role: str | None) -> bool:
     if a.status != "pending" or role is None:
         return False
+    if p.role in NON_APPROVER_ROLES:  # paralegals and juniors do not approve (gap C21)
+        return False
     if a.required_role == "matter_editor":
         return role in EDIT_ROLES
     return role in MANAGER_ROLES and p.user_id != run.created_by
@@ -456,7 +464,7 @@ async def decide_agent_action(
         if approval.required_role == "matter_manager" and p.user_id == run.created_by:
             raise Forbidden("You started this agent, so the matter lead or another partner must approve this")
         who = (
-            "someone who can edit the matter"
+            "someone who can edit the matter (not a paralegal or junior)"
             if approval.required_role == "matter_editor"
             else ("the matter lead or a partner on the matter")
         )

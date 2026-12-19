@@ -181,14 +181,25 @@ def notice_deadline(expiry: date | None, count: int | None, unit: str | None) ->
 
 # --------------------------------------------------------------------------- where a contract stands
 
-State = Literal["active", "expiring", "expired", "check_renewal", "terminated", "no_end_date"]
+# pending = not signed yet (its stage says how far it has got); the others follow from its dates
+State = Literal["pending", "active", "expiring", "expired", "check_renewal", "terminated", "no_end_date"]
 
 
 def contract_state(
-    expiry: date | None, renewal: str | None, terminated_on: date | None, now: date, expiring_days: int
+    expiry: date | None,
+    renewal: str | None,
+    terminated_on: date | None,
+    now: date,
+    expiring_days: int,
+    stage: str = "signed",
 ) -> State:
-    if terminated_on is not None and terminated_on <= now:
-        return "terminated"
+    if stage != "signed":
+        return "pending"
+    if terminated_on is not None:
+        if terminated_on <= now:
+            return "terminated"
+        # Terminated from a later day: it ends then, whatever its term or renewal clause says (gap B3)
+        expiry, renewal = terminated_on, "none"
     if expiry is None:
         return "no_end_date"
     if (

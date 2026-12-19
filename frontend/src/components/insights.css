@@ -319,3 +319,15 @@
 .in-team-wrap {
   overflow-x: auto;
 }
+
+/* Clickable figures (gap C12) */
+.in-stat-link { text-align: left; cursor: pointer; border: 1px solid var(--line, #d9dee7); background: inherit; font: inherit; color: inherit; }
+.in-stat-link:hover, .in-stat-link:focus-visible { border-color: var(--accent, #1f5fbf); }
+.in-bars th .link { font-weight: inherit; text-align: left; }
+
+/* A conversation with the contracts */
+.in-turn { margin: 0 0 14px; }
+.in-q { font-weight: 600; margin: 0 0 6px; }
+.in-quote { margin: 6px 0 0 0; padding: 4px 10px; border-left: 3px solid var(--line, #d9dee7); color: var(--muted, #5e6878); font-size: 13px; white-space: pre-wrap; }
+.in-past { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+.in-past-item { text-align: left; }

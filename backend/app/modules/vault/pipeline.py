@@ -65,6 +65,17 @@ async def _apply_ocr(
     return pending
 
 
+SCAN_NO_OCR = "This looks like a scan. Text could not be read because OCR is not set up."
+SCAN_OCR_FAILED = (
+    "This looks like a scan. The text reader (OCR) could not read it. Try reading it again later."
+)
+
+
+def _scan_message(ocr: OcrClient | None) -> str:
+    """What the document screen shows for a scan with no text (gap C11)."""
+    return SCAN_NO_OCR if ocr is None else SCAN_OCR_FAILED
+
+
 async def ingest_version(
     firm_id: uuid.UUID, version_id: uuid.UUID, ocr: OcrClient | None, report: StepReporter | None = None
 ) -> str:
@@ -87,7 +98,7 @@ async def ingest_version(
         doc_type = classify(full_text)
         drafts = chunk_pages([p for p in pages if p.text])
         status = "partial" if pending else "indexed"
-        error = None if drafts else ("Awaiting OCR - no text layer" if pending else "No text found")
+        error = None if drafts else (_scan_message(ocr) if pending else "No text found")
         if not drafts and not pending:
             status = "failed"
     except UnsupportedFile as exc:
@@ -108,6 +119,8 @@ async def ingest_version(
         if doc is None:
             return "failed"
         await db.execute(delete(Chunk).where(Chunk.document_id == doc.id))  # replaces older version's text
+        if doc.doc_type_source == "manual":  # a person corrected the type: keep it (gap B8)
+            doc_type = doc.doc_type
         passages: list[hybrid.Passage] = []
         for d in drafts:
             chunk_id = uuid.uuid4()

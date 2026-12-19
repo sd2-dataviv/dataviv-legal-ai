@@ -80,6 +80,18 @@ services:
     healthcheck:
       disable: true
 
+  # Optional: OCR for scanned PDFs and images (Tesseract, English + Hindi; docker/ocr). Start it with
+  #   docker compose --profile ocr up -d --build
+  # and set DATAVIV_OCR_URL=http://ocr:8884 in backend/.env, then restart the api. Documents read before it
+  # was running can be read again from the document panel ("Read again").
+  ocr:
+    image: dataviv-ocr:latest
+    build: ./docker/ocr
+    profiles: [ocr]
+    environment:
+      OCR_LANGUAGES: ${DATAVIV_OCR_LANGUAGES:-eng+hin}
+    restart: unless-stopped
+
 volumes:
   pgdata:
   qdrant:

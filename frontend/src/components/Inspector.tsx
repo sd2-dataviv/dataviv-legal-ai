@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { api, bytes, errorText, label, when } from "../api";
-import { useLoad } from "../hooks";
+import { api, bytes, DOC_TYPES, docError, docExtra, documentsApi, errorText, label, scanNote, when } from "../api";
+import { useInterval, useLoad } from "../hooks";
 import { Empty, ErrorNote, Highlighted, StatusChip } from "./ui";
 
 export type Selection =
@@ -46,7 +46,26 @@ function DocPanel({ docId, rev, onDeleted }: { docId: string; rev: number; onDel
   const doc = useLoad(() => api.document(docId), [docId, rev]);
   const [confirm, setConfirm] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const d = doc.data;
+  const reading = !!d && (d.status === "queued" || d.status === "processing");
+  useInterval(doc.reload, 2000, reading); // follow a "Read again" until it finishes
+
+  async function act(fn: () => Promise<unknown>, done: string) {
+    setErr(null);
+    setNote(null);
+    setBusy(true);
+    try {
+      await fn();
+      setNote(done);
+      doc.reload();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function remove() {
     setErr(null);
@@ -65,10 +84,42 @@ function DocPanel({ docId, rev, onDeleted }: { docId: string; rev: number; onDel
     <div className="panel">
       <h2 className="panel-title">{d.title}</h2>
       <StatusChip status={d.status} pending={d.ocr_pending_pages} />
-      {d.error && <ErrorNote>{d.error}</ErrorNote>}
+      {d.error && <ErrorNote>{docError(d)}</ErrorNote>}
+      {!d.error && scanNote(d) && <p className="note">{scanNote(d)}</p>}
+      {d.ocr_pending_pages.length > 0 && !reading && (
+        <div className="row">
+          {docExtra(d).ocr_ready ? (
+            <button className="btn btn-small" disabled={busy} onClick={() => act(() => documentsApi.reprocess(d.id), "Reading the document again…")}>
+              Read again
+            </button>
+          ) : (
+            <span className="muted">Once your administrator sets up OCR, you can read it again here.</span>
+          )}
+        </div>
+      )}
+      {note && <p className="note">{note}</p>}
       <dl className="facts">
         <dt>Type</dt>
-        <dd>{label(d.doc_type)}</dd>
+        <dd>
+          <select
+            value={d.doc_type}
+            aria-label="Document type"
+            disabled={busy || reading}
+            onChange={(e) => {
+              const t = e.target.value;
+              void act(() => documentsApi.setType(d.id, t), `Type changed to ${label(t).toLowerCase()}.`);
+            }}
+          >
+            {DOC_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {label(t)}
+              </option>
+            ))}
+          </select>
+          <small className="muted doc-type-source">
+            {docExtra(d).doc_type_source === "manual" ? " Set by hand; kept when the document is read again." : " Set automatically. Change it if it is wrong."}
+          </small>
+        </dd>
         <dt>Pages</dt>
         <dd>{d.page_count ?? "–"}</dd>
         <dt>Added</dt>

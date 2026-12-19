@@ -100,6 +100,15 @@ def nda(tag: str) -> dict[str, Any]:
     }
 
 
+async def share_with(
+    client: AsyncClient, owner: dict[str, str], doc_id: str, user_id: uuid.UUID, access: str
+) -> None:
+    r = await client.put(
+        f"/v1/studio/documents/{doc_id}/shares/{user_id}", json={"access": access}, headers=owner
+    )
+    assert r.status_code == 200, r.text
+
+
 async def generate(client: AsyncClient, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
     ev = await stream(client, "/v1/studio/documents", headers, **body)
     assert ev[-1][0] == "done", ev[-1]
@@ -199,6 +208,9 @@ async def test_revise_keeps_versions_and_history_shows_latest(client: AsyncClien
     tag = uuid.uuid4().hex[:8]
     with use_backend(ScriptedBackend()):
         first = await generate(client, world.associate_a.headers, nda(tag))
+    # Without a matter, only the owner and the people they share with see it (gap C1)
+    await share_with(client, world.associate_a.headers, first["id"], world.partner_a.id, "edit")
+    await share_with(client, world.associate_a.headers, first["id"], world.paralegal_a.id, "view")
     backend = ScriptedBackend(NDA_TEXT.replace("Mumbai on", "Pune on"))
     with use_backend(backend):
         ev = await stream(
@@ -249,6 +261,8 @@ async def test_edit_export_and_delete(client: AsyncClient, world: World, owner_e
     with use_backend(ScriptedBackend()):
         doc = await generate(client, world.associate_a.headers, nda(uuid.uuid4().hex[:8]))
     url = f"/v1/studio/documents/{doc['id']}"
+    assert (await client.get(url, headers=world.paralegal_a.headers)).status_code == 404  # not shared yet
+    await share_with(client, world.associate_a.headers, doc["id"], world.paralegal_a.id, "view")
     r = await client.patch(url, json={"title": "Not mine"}, headers=world.paralegal_a.headers)
     assert r.status_code == 403
     edited = doc["content"].replace("[date of execution]", "1 December 2026")
@@ -272,10 +286,12 @@ async def test_edit_export_and_delete(client: AsyncClient, world: World, owner_e
 
     r = await client.delete(url, headers=world.paralegal_a.headers)
     assert r.status_code == 403
-    r = await client.delete(url, headers=world.partner_a.headers)
+    # A partner of the firm has no access of their own to a colleague's document without a matter
+    assert (await client.delete(url, headers=world.partner_a.headers)).status_code == 404
+    r = await client.delete(url, headers=world.associate_a.headers)
     assert r.status_code == 204
-    assert (await client.get(url, headers=world.partner_a.headers)).status_code == 404
-    listed = (await client.get("/v1/studio/documents?limit=200", headers=world.partner_a.headers)).json()
+    assert (await client.get(url, headers=world.associate_a.headers)).status_code == 404
+    listed = (await client.get("/v1/studio/documents?limit=200", headers=world.associate_a.headers)).json()
     assert doc["id"] not in [d["id"] for d in listed]
     async with owner_engine.connect() as conn:
         actions = (

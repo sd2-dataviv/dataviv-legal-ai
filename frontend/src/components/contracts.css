@@ -244,3 +244,19 @@
   flex: 1;
   min-width: 180px;
 }
+
+/* Filters, import, lifecycle, clauses, history (gaps A3, A5, C9, C10, C16, C17) */
+.ct-filters { flex-wrap: wrap; row-gap: 6px; }
+.ct-table-wrap { overflow-x: auto; }
+.ct-import p { margin: 0 0 8px; }
+.ct-life { margin: 8px 0; gap: 8px; }
+.ct-clauses, .ct-ask { margin: 14px 0; }
+.ct-clauses summary, .ct-ask summary { cursor: pointer; font-weight: 600; }
+.ct-clause-list { margin: 8px 0 0; padding-left: 22px; columns: 2 280px; }
+.ct-clause-list li { break-inside: avoid; margin-bottom: 2px; }
+.ct-history ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.ct-history li { padding: 3px 0; border-bottom: 1px solid var(--line, #e3e7ee); }
+.ct-share-form { display: flex; flex-direction: column; gap: 8px; }
+.ct-share-people { border: 1px solid var(--line, #d9dee7); border-radius: 6px; padding: 6px 10px; max-height: 180px; overflow-y: auto; }
+.ct-share-people .check { display: block; }
+.ct-s-pending { background: #eef1f6; color: #3c4758; }

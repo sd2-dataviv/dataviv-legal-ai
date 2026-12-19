@@ -11,6 +11,20 @@
 # Needed for AI answers: INSTAVIV_API_KEY, from frontend.instavivai.com, Settings, API Keys. It is a secret, so
 # it is not in this file. Without it everything else works and the AI says that the key is missing.
 #
+# Where the AI runs (the firm's choice: INSTAVIV gpt-oss:20b). Passages from matter documents are sent to the
+# INSTAVIV API over the internet (HTTPS). The benchmark there was 14 of 18 (16 December 2026), below the 80% gate,
+# because INSTAVIV's safety check blocked questions near a planted attack (docs/steps/step9-instaviv-llm.md). Firm
+# admins see this choice on the Admin screen. To keep document text inside the office, use Ollama on the office
+# server instead (gpt-oss:20b scored 18 of 18 there):
+#   DATAVIV_LLM_BACKEND=ollama            the model server below; no key needed
+#   DATAVIV_OLLAMA_URL=http://<office server>:11434   (default below)
+#   DATAVIV_LLM_DEFAULT_MODEL=gpt-oss:20b and DATAVIV_LLM_MODELS=["gpt-oss:20b"] (already the defaults)
+# then restart the app. Search by meaning already runs on that Ollama server.
+#
+# Production by default: DATAVIV_ENV=prod, so signing can never be simulated and no demo convenience is on.
+# E-signature stays off until DocuSign is set up (the e-sign screen then says "not set up"); a test or demo copy
+# may set DATAVIV_ENV=dev and DATAVIV_ESIGN_BACKEND=fake to simulate signing.
+#
 # No value below is a secret. Worth setting in the platform if it allows (all optional):
 #   DATAVIV_PLATFORM_ROLES              who runs the workspace: "asha@firm.in=partner,it@firm.in=admin"
 #   DATAVIV_OLLAMA_URL                  the server of the search model, if it is not the one below
@@ -36,7 +50,7 @@ services:
       DATAVIV_PLATFORM_NEW_USER_ROLE: ${DATAVIV_PLATFORM_NEW_USER_ROLE-associate}
       DATAVIV_PLATFORM_FIRM_NAME: ${DATAVIV_PLATFORM_FIRM_NAME:-Dataviv Legal}
       DATAVIV_PLATFORM_ROLES: ${DATAVIV_PLATFORM_ROLES:-}
-      DATAVIV_ENV: ${DATAVIV_ENV:-dev}            # dev = signing can be simulated while e-sign is in test mode
+      DATAVIV_ENV: ${DATAVIV_ENV:-prod}           # prod: no simulated signing, no demo users; dev only for a test copy
       DATAVIV_PORT: "8010"
       DATAVIV_DATABASE_URL: postgresql+asyncpg://app_user:${APP_DB_PASSWORD:-app_user_dev_only}@postgres:5432/dataviv
       DATAVIV_DATABASE_OWNER_URL: postgresql+asyncpg://dataviv:${POSTGRES_PASSWORD:-dataviv_dev_only}@postgres:5432/dataviv
@@ -44,9 +58,11 @@ services:
       DATAVIV_BOOTSTRAP_APP_ROLE: "true"         # create app_user in the stock postgres image
       DATAVIV_RUN_WORKER_IN_API: "true"
       DATAVIV_STORAGE_DIR: /app/var/storage
+      DATAVIV_OCR_URL: ${DATAVIV_OCR_URL:-http://ocr:8884}   # scanned pages are read by the ocr service below
       DATAVIV_FORWARDED_ALLOW_IPS: "*"            # behind the platform's proxy
-      # AI model: the platform's own LLM API (llm.instavivai.com). "ollama" = gpt-oss:20b on the office server
-      # below (no key); "groq" + GROQ_API_KEY = Groq; "fake" = offline test answers.
+      # AI model: the platform's own LLM API (llm.instavivai.com), over the internet: see "Where the AI runs" at
+      # the top. "ollama" = gpt-oss:20b on the office server below (no key, text stays in the office);
+      # "groq" + GROQ_API_KEY = Groq (over the internet); "fake" = offline test answers.
       DATAVIV_LLM_BACKEND: ${DATAVIV_LLM_BACKEND:-instaviv}
       INSTAVIV_API_KEY: ${INSTAVIV_API_KEY:-}
       DATAVIV_INSTAVIV_BASE_URL: ${DATAVIV_INSTAVIV_BASE_URL:-https://llm.instavivai.com/v1}
@@ -64,17 +80,21 @@ services:
       DATAVIV_EMBEDDINGS_DEVICE: cpu
       DATAVIV_VECTOR_STORE: qdrant
       DATAVIV_QDRANT_URL: http://qdrant:6333
-      # E-signature: test mode until DocuSign settings are supplied (see docs/steps/step2e-esignature.md)
-      DATAVIV_ESIGN_BACKEND: ${DATAVIV_ESIGN_BACKEND:-fake}
+      # E-signature: off until DocuSign settings are supplied (see docs/steps/step2e-esignature.md). "fake" (test
+      # mode) is for a test copy only: with DATAVIV_ENV=prod signing can never be simulated.
+      DATAVIV_ESIGN_BACKEND: ${DATAVIV_ESIGN_BACKEND:-none}
       # Set these as platform environment values (and DATAVIV_ESIGN_BACKEND=docusign) to sign with DocuSign.
       # The private key is the PEM text itself; "\n" escapes are accepted for one-line fields.
       DATAVIV_DOCUSIGN_INTEGRATION_KEY: ${DATAVIV_DOCUSIGN_INTEGRATION_KEY:-}
       DATAVIV_DOCUSIGN_USER_ID: ${DATAVIV_DOCUSIGN_USER_ID:-}
       DATAVIV_DOCUSIGN_PRIVATE_KEY: ${DATAVIV_DOCUSIGN_PRIVATE_KEY:-}
       DATAVIV_DOCUSIGN_ACCOUNT_ID: ${DATAVIV_DOCUSIGN_ACCOUNT_ID:-}
+      # account-d.docusign.com = DocuSign's developer sandbox; set account.docusign.com for real signatures
       DATAVIV_DOCUSIGN_AUTH_SERVER: ${DATAVIV_DOCUSIGN_AUTH_SERVER:-account-d.docusign.com}
-      # Daily reminder e-mails: set DATAVIV_MAIL_BACKEND=smtp and the mail server below. Off by default.
-      DATAVIV_MAIL_BACKEND: ${DATAVIV_MAIL_BACKEND:-none}
+      # Daily reminder e-mails go out as soon as the mail server is set: DATAVIV_SMTP_HOST and the sender address
+      # DATAVIV_SMTP_FROM (plus a user name and password if the server asks). No second switch is needed; until a
+      # host is set, nothing is sent. DATAVIV_MAIL_BACKEND=none turns them off on purpose.
+      DATAVIV_MAIL_BACKEND: ${DATAVIV_MAIL_BACKEND:-smtp}
       DATAVIV_SMTP_HOST: ${DATAVIV_SMTP_HOST:-}
       DATAVIV_SMTP_PORT: ${DATAVIV_SMTP_PORT:-587}
       DATAVIV_SMTP_USERNAME: ${DATAVIV_SMTP_USERNAME:-}
@@ -119,6 +139,16 @@ services:
     image: qdrant/qdrant:v1.19.2
     volumes:
       - qdrant:/qdrant/storage
+    restart: unless-stopped
+
+  # OCR for scanned PDFs and images (Tesseract, English + Hindi; docker/ocr). Internal only. The web service
+  # uses it when DATAVIV_OCR_URL is http://ocr:8884; without it, scans are kept as "not read" and can be read
+  # again from the document panel once it is set.
+  ocr:
+    build:
+      context: ./docker/ocr
+    environment:
+      OCR_LANGUAGES: ${DATAVIV_OCR_LANGUAGES:-eng+hin}
     restart: unless-stopped
 
 volumes:

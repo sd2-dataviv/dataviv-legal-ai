@@ -87,6 +87,51 @@ def test_classify(text: str, expected: str) -> None:
     assert classify(text) == expected
 
 
+# Gap B8: agreements that mention an order, a judgment, a petitioner or an affidavit near the top
+AGREEMENT_MENTIONS = {
+    "order": (
+        "SETTLEMENT AGREEMENT\n"
+        "This Settlement Agreement is made on 2 February 2026 by and between Asha Traders (the Plaintiff) and "
+        "Bharat Mills Ltd (the Defendant).\n"
+        "WHEREAS by order dated 12.03.2026 passed in CS(COMM) 518/2026 the High Court referred the parties to "
+        "mediation;\nNOW THEREFORE the parties agree as follows:\n1. The Defendant shall pay Rs. 12,00,000."
+    ),
+    "judgment": (
+        "DEED OF ASSIGNMENT\n"
+        "This Deed of Assignment is executed on 5 May 2026 between Kavita Rao (hereinafter referred to as the "
+        "Assignor) and Northwind Recoveries LLP (hereinafter referred to as the Assignee).\n"
+        "WHEREAS the Assignor obtained a judgment and decree dated 1 April 2025 against Mr. Sen for "
+        "Rs. 40,00,000;\n1. The Assignor assigns the decretal debt to the Assignee."
+    ),
+    "petitioner": (
+        "MEMORANDUM OF UNDERSTANDING\n"
+        "BY AND BETWEEN\nRavi Kumar, the Petitioner in W.P.(C) 1234/2026 before the Delhi High Court "
+        "(hereinafter called the First Party)\nAND\nSouth Delhi Municipal Corporation (hereinafter called the "
+        "Second Party).\nWHEREAS the parties wish to settle the writ petition on the terms below."
+    ),
+    "affidavit": (
+        "LEAVE AND LICENCE AGREEMENT\n"
+        "This Agreement is made at Mumbai on 1 June 2026 between Mr. A. Shah (the Licensor) and Ms. R. Iyer "
+        "(the Licensee).\n1. The Licensee shall furnish an affidavit and declaration for police verification "
+        "within seven days.\n2. The licence fee is Rs. 45,000 a month."
+    ),
+}
+
+
+@pytest.mark.parametrize("mention", sorted(AGREEMENT_MENTIONS))
+def test_agreements_that_mention_court_words_are_agreements(mention: str) -> None:
+    assert classify(AGREEMENT_MENTIONS[mention]) == "agreement"
+
+
+def test_an_order_that_recites_an_agreement_is_still_an_order() -> None:
+    order = (
+        "IN THE HIGH COURT OF DELHI AT NEW DELHI\nCS(COMM) 518/2026\nORDER\n04.12.2026\n"
+        "1. The parties state that they have entered into a settlement agreement dated 2 February 2026 "
+        "by and between them, whereas the defendant has paid part of the amount."
+    )
+    assert classify(order) == "order"
+
+
 def test_chunks_follow_clause_structure_and_spans() -> None:
     pages = [Page(1, AGREEMENT.strip())]
     chunks = chunk_pages(pages, max_chars=300, min_chars=60)

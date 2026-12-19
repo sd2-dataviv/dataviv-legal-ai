@@ -24,7 +24,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import audit
 from app.core.config import get_settings
 from app.core.errors import Forbidden, NotFound, Unavailable, Unprocessable
-from app.core.llm import Done, LLMError, Message, ModelNotAllowed, Notice, TaskClass, TextDelta, gateway_for
+from app.core.llm import (
+    Done,
+    LLMError,
+    Message,
+    ModelNotAllowed,
+    Notice,
+    TaskClass,
+    TextDelta,
+    Usage,
+    gateway_for,
+)
 from app.core.models import Firm
 from app.core.permissions import require_matter_access
 from app.core.security import Principal
@@ -32,8 +42,15 @@ from app.db.session import tenant_session
 from app.modules.assistant.citations import Sentence, parse_answer, strip_markers
 from app.modules.assistant.docx import build_docx
 from app.modules.assistant.models import Thread, ThreadMessage
-from app.modules.assistant.prompts import NO_SOURCES, VERIFY_SCHEMA, build_messages, verifier_messages
-from app.modules.assistant.retrieval import Source, retrieve
+from app.modules.assistant.prompts import (
+    NO_SOURCES,
+    VERIFY_SCHEMA,
+    build_messages,
+    part_messages,
+    reduce_messages,
+    verifier_messages,
+)
+from app.modules.assistant.retrieval import Source, SummaryPlan, retrieve, summary_parts
 from app.modules.assistant.schemas import AskRequest, MessageOut, ModelPolicyIn, ThreadDetail, ThreadOut
 from app.modules.assistant.verify import merge_model_labels, verify
 from app.modules.vault.models import Document
@@ -182,6 +199,12 @@ class Prepared:
     sources: list[Source]
     messages: list[Message]
     terms: list[str]
+    plan: SummaryPlan | None = None  # Summarise: the whole document, in parts (gap B14)
+    question: str = ""
+
+    @property
+    def in_parts(self) -> bool:
+        return self.plan is not None and len(self.plan.parts) > 1
 
 
 async def _history(db: AsyncSession, thread_id: uuid.UUID, turns: int) -> list[tuple[str, str]]:
@@ -231,8 +254,17 @@ async def prepare_ask(db: AsyncSession, p: Principal, thread_id: uuid.UUID, body
         raise Unprocessable(str(e)) from e
 
     history = await _history(db, thread_id, s.assistant_history_turns)
-    sources, terms = await retrieve(db, thread.matter_id, body.content, doc_ids, body.mode)
-    messages = build_messages(body.mode, body.content, sources, history, body.draft_kind)
+    plan: SummaryPlan | None = None
+    if body.mode == "summarise":  # the whole document, read in parts when it is long (gap B14)
+        plan = await summary_parts(db, thread.matter_id, doc_ids)
+        sources, terms = plan.sources, list[str]()
+    else:
+        sources, terms = await retrieve(db, thread.matter_id, body.content, doc_ids, body.mode)
+    messages = (
+        []  # built part by part while answering
+        if plan is not None and len(plan.parts) > 1
+        else build_messages(body.mode, body.content, sources, history, body.draft_kind)
+    )
     options = {
         "draft_kind": body.draft_kind,
         "document_ids": [str(d) for d in doc_ids],
@@ -281,6 +313,7 @@ async def prepare_ask(db: AsyncSession, p: Principal, thread_id: uuid.UUID, body
             "chars": len(body.content),
             "documents": len(doc_ids),
             "chunks": [str(src.chunk_id) for src in sources],
+            **({"parts": len(plan.parts), "complete": plan.complete} if plan is not None else {}),
         },
     )
     return Prepared(
@@ -296,6 +329,8 @@ async def prepare_ask(db: AsyncSession, p: Principal, thread_id: uuid.UUID, body
         sources=sources,
         messages=messages,
         terms=terms,
+        plan=plan,
+        question=body.content,
     )
 
 
@@ -328,6 +363,41 @@ async def _model_verify(
         return c.usage.input_tokens, c.usage.output_tokens, c.cost_usd, None
     except (LLMError, ValueError, KeyError, TypeError) as e:
         return 0, 0, 0.0, f"Model verifier skipped: {e}"
+
+
+@dataclass
+class _Answer:
+    text: str = ""
+    done: Done | None = None
+    calls: int = 0
+
+
+async def _in_parts(prep: Prepared, out: _Answer) -> AsyncIterator[str]:
+    """Summarise a long document: each part on its own (with citations), then one combined summary that keeps
+    the parts' citation markers. Yields notices for the screen; the answer is left in ``out``."""
+    assert prep.plan is not None
+    gw = gateway_for(prep.policy)
+    parts = prep.plan.parts
+    summaries: list[str] = []
+    usage = Usage()
+    latency, cost, model = 0, 0.0, prep.model
+    for i, part in enumerate(parts, start=1):
+        yield sse("notice", {"text": f"Reading part {i} of {len(parts)} of the document…"})
+        c = await gw.complete(prep.task, part_messages(prep.question, part, i, len(parts)), model=prep.model)
+        summaries.append(c.text.strip())
+        usage = Usage(usage.input_tokens + c.usage.input_tokens, usage.output_tokens + c.usage.output_tokens)
+        latency, cost, model = latency + c.latency_ms, cost + c.cost_usd, c.model
+    yield sse("notice", {"text": "Putting the summary together…"})
+    c = await gw.complete(prep.task, reduce_messages(prep.question, summaries), model=prep.model)
+    usage = Usage(usage.input_tokens + c.usage.input_tokens, usage.output_tokens + c.usage.output_tokens)
+    latency, cost = latency + c.latency_ms, cost + c.cost_usd
+    keys = {s.key for s in prep.sources}
+    combined = c.text.strip()
+    cited = {k for sentence in parse_answer(combined) for k in sentence.cites}
+    if not combined or not cited & keys:  # the model lost every citation: keep the cited part summaries
+        combined = "\n\n".join(x for x in summaries if x)
+    out.text, out.calls = combined, len(parts) + 1
+    out.done = Done(model, usage, latency, cost)
 
 
 async def _finish(prep: Prepared, values: dict[str, Any], audit_detail: dict[str, Any] | None) -> MessageOut:
@@ -388,15 +458,23 @@ async def run_ask(prep: Prepared) -> AsyncIterator[str]:
 
         buf: list[str] = []
         done: Done | None = None
+        result = _Answer()
         try:
-            async for item in gateway_for(prep.policy).stream(prep.task, prep.messages, model=prep.model):
-                if isinstance(item, TextDelta):
-                    buf.append(item.text)
-                    yield sse("delta", {"text": item.text})
-                elif isinstance(item, Notice):
-                    yield sse("notice", {"text": item.text})
-                elif isinstance(item, Done):
-                    done = item
+            if prep.in_parts:
+                async for event in _in_parts(prep, result):
+                    yield event
+                buf.append(result.text)
+                done = result.done
+                yield sse("delta", {"text": result.text})
+            else:
+                async for item in gateway_for(prep.policy).stream(prep.task, prep.messages, model=prep.model):
+                    if isinstance(item, TextDelta):
+                        buf.append(item.text)
+                        yield sse("delta", {"text": item.text})
+                    elif isinstance(item, Notice):
+                        yield sse("notice", {"text": item.text})
+                    elif isinstance(item, Done):
+                        done = item
         except LLMError as e:
             out = await _finish(
                 prep,
@@ -416,9 +494,25 @@ async def run_ask(prep: Prepared) -> AsyncIterator[str]:
             return
 
         answer = "".join(buf).strip()
+        note = prep.plan.note() if prep.plan is not None else None
+        if note:  # say plainly what was not read (gap B14)
+            yield sse("delta", {"text": "\n\n" + note})
+            answer = f"{answer}\n\n{note}"
         sentences = parse_answer(answer)
         by_key = {s.key: s.text for s in prep.sources}
         summary = verify(sentences, by_key, prep.mode)
+        if note:  # our statement about the reading, not a claim about the documents
+            last = max(s.block for s in sentences)
+            for sentence in sentences:
+                if sentence.block == last:
+                    sentence.label, sentence.reason = "uncited", ""
+            summary.update(verify_counts(sentences))
+        if prep.plan is not None:
+            summary["coverage"] = {
+                "complete": prep.plan.complete,
+                "parts": len(prep.plan.parts),
+                "documents": [d.public() for d in prep.plan.documents],
+            }
         v_in = v_out = 0
         v_cost = 0.0
         if get_settings().assistant_verifier == "model":

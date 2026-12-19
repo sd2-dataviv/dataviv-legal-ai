@@ -1,19 +1,21 @@
 """The firm's clause library (CLS-01). Everyone but client users reads it; partners and admins change it,
 like playbooks: the library is the firm's standard, not one person's notes."""
 
+import copy
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import audit
 from app.core.errors import Conflict, Forbidden, NotFound
-from app.core.models import User
+from app.core.models import AuditEvent, User
 from app.core.security import Principal
 from app.modules.clauses.models import Clause
-from app.modules.clauses.schemas import ClauseIn, ClauseOut, ClausePatch, Person
-from app.modules.clauses.starter import STARTER
+from app.modules.clauses.schemas import ClauseIn, ClauseOut, ClausePatch, Person, PlaybookBrief
+from app.modules.clauses.starter import STARTER, STARTER_PLAYBOOKS
+from app.modules.workflows.models import Playbook
 
 AUTHORS = frozenset({"partner", "admin"})
 
@@ -143,3 +145,81 @@ async def add_starter(db: AsyncSession, p: Principal) -> list[ClauseOut]:
     await db.flush()
     await audit.record(db, p, "clause.starter", "clause", None, None, {"added": len(STARTER)})
     return await list_clauses(db, p, None, None)
+
+
+# --------------------------------------------------------------------------- starter playbooks (gap C7)
+
+
+def _playbook_rows(p: Principal, wanted: list[dict[str, object]]) -> list[Playbook]:
+    return [
+        Playbook(
+            firm_id=p.firm_id,
+            name=str(b["name"]),
+            contract_type=str(b["contract_type"]),
+            description=str(b["description"]),
+            clauses=copy.deepcopy(b["clauses"]),
+            version=1,
+            created_by=p.user_id,
+            updated_by=p.user_id,
+        )
+        for b in wanted
+    ]
+
+
+async def ensure_starter_playbooks(db: AsyncSession, p: Principal) -> int:
+    """A firm with no playbooks at all gets the starter set the first time anyone looks for one, so checking a
+    draft or a contract works from day one. Returns how many were added (0 once the firm has any playbook,
+    including after it deleted them all and added its own)."""
+    if p.role == "client":
+        return 0
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"starter-playbooks:{p.firm_id}"}
+    )
+    if await db.scalar(select(Playbook.id).limit(1)):
+        return 0
+    if await db.scalar(
+        select(AuditEvent.id)
+        .where(AuditEvent.action == "playbook.starter", AuditEvent.firm_id == p.firm_id)
+        .limit(1)
+    ):
+        return 0  # seeded once before and the firm removed them: do not bring them back
+    rows = _playbook_rows(p, STARTER_PLAYBOOKS)
+    db.add_all(rows)
+    await db.flush()
+    await audit.record(
+        db, p, "playbook.starter", "playbook", None, None, {"added": len(rows), "automatic": True}
+    )
+    return len(rows)
+
+
+async def add_starter_playbooks(db: AsyncSession, p: Principal) -> list[PlaybookBrief]:
+    """Partners and admins: add any starter playbook the firm does not have yet (by name)."""
+    _write(p)
+    have = set((await db.scalars(select(Playbook.name))).all())
+    rows = _playbook_rows(p, [b for b in STARTER_PLAYBOOKS if b["name"] not in have])
+    if not rows:
+        raise Conflict("The firm already has every starter playbook")
+    db.add_all(rows)
+    await db.flush()
+    await audit.record(
+        db, p, "playbook.starter", "playbook", None, None, {"added": len(rows), "automatic": False}
+    )
+    return await list_playbooks(db, p)
+
+
+async def list_playbooks(db: AsyncSession, p: Principal) -> list[PlaybookBrief]:
+    """The playbooks a draft, studio document or contract can be checked against (starter set on first use)."""
+    _read(p)
+    await ensure_starter_playbooks(db, p)
+    books = (await db.scalars(select(Playbook).order_by(Playbook.name))).all()
+    return [
+        PlaybookBrief(
+            id=b.id,
+            name=b.name,
+            contract_type=b.contract_type,
+            description=b.description,
+            clauses=len(b.clauses or []),
+            version=b.version,
+        )
+        for b in books
+    ]

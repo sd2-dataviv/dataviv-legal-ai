@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -29,6 +30,11 @@ class GenerateRequest(BaseModel):
     )
     instructions: str = Field(default="", max_length=8000, description="Anything else the document must do")
     model: str | None = Field(default=None, max_length=200)
+    matter_id: uuid.UUID | None = Field(
+        default=None,
+        description="File it under a matter: then the matter's members see it (walls apply). "
+        "Without one, only you and the people you share it with see it.",
+    )
 
     @field_validator("inputs")
     @classmethod
@@ -49,6 +55,28 @@ class ReviseRequest(BaseModel):
 class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
     content: str | None = Field(default=None, max_length=200_000)
+    base_version: int | None = Field(
+        default=None,
+        ge=1,
+        description="The edit_version you started editing from. If someone saved since, the answer is 409 "
+        "with who saved and when (unless `force`).",
+    )
+    force: bool = Field(default=False, description="Save on top even if someone saved a newer edit")
+    matter_id: uuid.UUID | None = Field(
+        default=None, description="Move the document (all versions) into this matter, or null to take it out"
+    )
+
+
+class RestoreRequest(BaseModel):
+    base_version: int | None = Field(default=None, ge=1, description="The edit_version you are looking at")
+    force: bool = False
+
+
+ShareAccess = Literal["view", "edit"]
+
+
+class ShareIn(BaseModel):
+    access: ShareAccess = "edit"
 
 
 class Person(BaseModel):
@@ -72,6 +100,15 @@ class DocumentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     versions: int = 1
+    matter_id: uuid.UUID | None = None
+    matter_title: str | None = None
+    owner: Person | None = None
+    shared: bool = Field(default=False, description="Shared with someone (documents without a matter)")
+    edit_version: int = 1
+    edited_by: Person | None = None
+    edited_at: datetime | None = None
+    can_edit: bool = False
+    can_manage: bool = Field(default=False, description="May delete, share or move it")
 
 
 class RevisionOut(BaseModel):
@@ -92,3 +129,25 @@ class DocumentDetail(DocumentOut):
     latency_ms: int | None
     cost_usd: Decimal | None
     revisions: list[RevisionOut]
+
+
+class ShareOut(BaseModel):
+    user: Person
+    access: ShareAccess
+    created_at: datetime
+
+
+class SaveOut(BaseModel):
+    """One saved state of a version's text."""
+
+    version_no: int
+    title: str
+    chars: int
+    note: str
+    saved_by: Person
+    saved_at: datetime
+    current: bool
+
+
+class SaveDetail(SaveOut):
+    content: str

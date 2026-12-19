@@ -18,8 +18,10 @@ class Matter(TenantMixin, CreatedAtMixin, Base):
     forum: Mapped[str | None] = mapped_column(Text)
     cnr: Mapped[str | None] = mapped_column(String)
     practice_area: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String, default="open")
+    status: Mapped[str] = mapped_column(String, default="open")  # open | on_hold | closed
     created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

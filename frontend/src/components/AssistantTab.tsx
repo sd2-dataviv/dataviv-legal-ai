@@ -378,12 +378,7 @@ function Answer({
           )}
           <span className="toolbar-gap" />
           {m.model && (
-            <span
-              className="ans-meta"
-              title={`${m.model} · ${((m.input_tokens ?? 0) + (m.output_tokens ?? 0)).toLocaleString("en-GB")} tokens · ${(m.cost_usd ?? 0).toFixed(4)}`}
-            >
-              Answered in {((m.latency_ms ?? 0) / 1000).toFixed(1)} s
-            </span>
+            <span className="ans-meta">Answered in {((m.latency_ms ?? 0) / 1000).toFixed(1)} s</span>
           )}
           {m.id && (
             <button

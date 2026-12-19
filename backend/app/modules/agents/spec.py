@@ -23,6 +23,7 @@ READ_TOOLS = frozenset(
     {
         "recall_memory",
         "list_documents",
+        "list_contracts",
         "search_documents",
         "read_passage",
         "read_document",

@@ -26,6 +26,7 @@ from app.db.session import tenant_session
 from app.modules.assistant.citations import parse_answer
 from app.modules.assistant.retrieval import retrieve
 from app.modules.assistant.verify import verify
+from app.modules.contracts import service as contracts
 from app.modules.drafts.models import Draft, DraftVersion
 from app.modules.drafts.service import content_with_sources
 from app.modules.vault.models import Chunk, Document
@@ -45,6 +46,12 @@ class NoArgs(BaseModel):
 
 class ListDocuments(NoArgs):
     doc_type: str | None = Field(default=None, description="Only this type, e.g. agreement, notice, order")
+
+
+class ListContracts(NoArgs):
+    query: str | None = Field(
+        default=None, max_length=200, description="Words in the title, parties or notes; empty = all"
+    )
 
 
 class SearchDocuments(NoArgs):
@@ -111,6 +118,11 @@ REGISTRY: dict[str, Tool] = {
             "Facts, events, parties, deadlines and notes already saved for this matter.",
         ),
         Tool("list_documents", ListDocuments, "The documents you may use: id, title, type, pages, status."),
+        Tool(
+            "list_contracts",
+            ListContracts,
+            "The matter's contract register: each contract's state, end date, notice date, renewal, value.",
+        ),
         Tool(
             "search_documents",
             SearchDocuments,
@@ -305,6 +317,33 @@ async def list_documents(ctx: ToolContext, a: ListDocuments) -> ToolResult:
         for d in docs
     ]
     return ToolResult("id | title | type | pages | status\n" + "\n".join(lines), {"documents": len(docs)})
+
+
+def _day(d: date | None) -> str:
+    return f"{d.day} {d:%b %Y}" if d else "-"
+
+
+async def list_contracts(ctx: ToolContext, a: ListContracts) -> ToolResult:
+    """The register's rows for this matter, as the person who started the run may see them (gap C14)."""
+    async with tenant_session(ctx.firm_id) as db:
+        rows = await contracts.list_contracts(db, ctx.principal, ctx.matter_id, q=a.query)
+    if not rows:
+        return ToolResult(
+            "There are no contracts on this matter's register" + (" matching that." if a.query else ".")
+        )
+    lines = [
+        f"- {c.title} | {c.state.replace('_', ' ')} | {c.stage.replace('_', ' ')} | {c.contract_type or '-'} | "
+        f"{c.counterparty or c.parties or '-'} | ends {_day(c.ends_on)} | notice by {_day(c.notice_deadline)} | "
+        f"renewal {c.renewal or 'not known'} | {c.value or '-'} | "
+        f"{'checked' if c.confirmed_by else 'NOT CHECKED'} | document {c.document_id or '-'}"
+        for c in rows[:100]
+    ]
+    head = "title | state | stage | type | other side | ends | notice by | renewal | value | checked | document id"
+    note = (
+        "These are register entries, not passages: to cite a term, find it in the document with "
+        "search_documents or read_document."
+    )
+    return ToolResult(head + "\n" + "\n".join(lines) + "\n" + note, {"contracts": len(rows)})
 
 
 async def search_documents(ctx: ToolContext, a: SearchDocuments) -> ToolResult:
@@ -528,6 +567,7 @@ Runner = Callable[[ToolContext, Any], Awaitable[ToolResult]]
 RUNNERS: dict[str, Runner] = {
     "recall_memory": recall_memory,
     "list_documents": list_documents,
+    "list_contracts": list_contracts,
     "search_documents": search_documents,
     "read_passage": read_passage,
     "read_document": read_document,

@@ -3,7 +3,7 @@ library, checking a draft against a playbook, and reminder e-mails."""
 
 import io
 import zipfile
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -93,7 +93,11 @@ async def test_share_one_contract_with_a_colleague_off_the_matter(
     assert r.status_code == 201, r.text
     [s] = r.json()["shares"]
     assert s["user"]["id"] == str(world.associate_a.id) and s["note"] == "For the renewal call"
-    assert (await client.post(f"/v1/contracts/{c['id']}/shares", json=share, headers=p)).status_code == 409
+    # Sharing again changes the share rather than adding a second one
+    again = {**share, "note": None, "expires_on": str(date.today() + timedelta(days=30))}
+    r = await client.post(f"/v1/contracts/{c['id']}/shares", json=again, headers=p)
+    [s] = r.json()["shares"]
+    assert s["note"] == "For the renewal call" and s["expires_on"] == again["expires_on"] and not s["expired"]
 
     seen = (await client.get(f"/v1/contracts/{c['id']}", headers=a)).json()
     assert seen["access"] == "shared" and not seen["can_edit"] and seen["shares"] == []

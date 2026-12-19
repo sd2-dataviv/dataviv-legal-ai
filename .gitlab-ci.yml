@@ -1,0 +1,112 @@
+# Dataviv AI OS - checks on every push and merge request (the same checks as .github/workflows/ci.yml).
+#
+#   backend         PostgreSQL 16 with row-level security, ruff, mypy (strict), pytest with coverage
+#   frontend        npm ci, type check, unit tests (vitest), production build
+#   browser-smoke   manual: the built console in a real browser (Playwright) against a server it starts itself,
+#                   or against DV_E2E_BASE_URL if that is set (a running development server with dev identities)
+#
+# Python packages are pinned by backend/constraints.txt; npm packages by frontend/package-lock.json.
+
+stages: [check, browser]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never # the merge request pipeline runs instead
+    - if: $CI_COMMIT_BRANCH
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  npm_config_cache: "$CI_PROJECT_DIR/.cache/npm"
+  # the postgres service (docker/postgres/init.sql then adds app_user and dataviv_test)
+  POSTGRES_USER: dataviv
+  POSTGRES_PASSWORD: dataviv_dev_only
+  POSTGRES_DB: dataviv
+  PGPASSWORD: dataviv_dev_only
+
+.postgres: &postgres
+  services:
+    - name: postgres:16
+      alias: postgres
+
+backend:
+  stage: check
+  image: python:${PYTHON}-slim
+  <<: *postgres
+  parallel:
+    matrix:
+      - PYTHON: ["3.12", "3.14"]
+  variables:
+    DATAVIV_DATABASE_URL: postgresql+asyncpg://app_user:app_user_dev_only@postgres:5432/dataviv_test
+    DATAVIV_DATABASE_OWNER_URL: postgresql+asyncpg://dataviv:dataviv_dev_only@postgres:5432/dataviv_test
+  cache:
+    key: pip-$PYTHON
+    paths: [.cache/pip]
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends postgresql-client > /dev/null
+    - until pg_isready -h postgres -U dataviv; do sleep 1; done
+    - psql -h postgres -U dataviv -d dataviv -f docker/postgres/init.sql
+    - cd backend
+    - pip install -c constraints.txt -e ".[dev]"
+  script:
+    - ruff check . && ruff format --check .
+    - mypy app
+    - pytest --cov=app --cov-report=term-missing # includes the permission-leak and RLS suites
+  coverage: '/^TOTAL.+?(\d+%)$/'
+
+frontend:
+  stage: check
+  image: node:20-bookworm-slim
+  cache:
+    key:
+      files: [frontend/package-lock.json]
+    paths: [.cache/npm]
+  before_script:
+    - cd frontend
+    - npm ci --no-audit --no-fund --progress=false
+  script:
+    - npm run typecheck
+    - npm test
+    - npm run build
+
+browser-smoke:
+  stage: browser
+  image: mcr.microsoft.com/playwright:v1.66.1-noble # its Chromium; locally the test uses Microsoft Edge
+  <<: *postgres
+  needs: []
+  rules:
+    - when: manual
+      allow_failure: true
+  variables:
+    CI: "true"
+    DATAVIV_ENV: dev # development identities: the test signs in as the seeded partner and admin
+    DATAVIV_DATABASE_URL: postgresql+asyncpg://app_user:app_user_dev_only@postgres:5432/dataviv
+    DATAVIV_DATABASE_OWNER_URL: postgresql+asyncpg://dataviv:dataviv_dev_only@postgres:5432/dataviv
+    DATAVIV_STORAGE_DIR: /tmp/dataviv-storage
+    DATAVIV_LLM_BACKEND: fake
+  script:
+    - |
+      if [ -z "${DV_E2E_BASE_URL:-}" ]; then
+        apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv postgresql-client > /dev/null
+        until pg_isready -h postgres -U dataviv; do sleep 1; done
+        psql -h postgres -U dataviv -d dataviv -f docker/postgres/init.sql
+        python3 -m venv /tmp/venv
+        /tmp/venv/bin/pip install -q -c backend/constraints.txt -e backend
+        (cd frontend && npm ci --no-audit --no-fund --progress=false && npm run build)
+        (cd backend && /tmp/venv/bin/python -m alembic upgrade head)
+        /tmp/venv/bin/python scripts/seed_dev.py > /dev/null
+        (cd backend && /tmp/venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8010 > /tmp/api.log 2>&1 &)
+        for i in $(seq 1 60); do
+          /tmp/venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=2)" 2> /dev/null && break
+          sleep 1
+        done
+        export DV_E2E_BASE_URL=http://127.0.0.1:8010/ui/
+      else
+        (cd frontend && npm ci --no-audit --no-fund --progress=false)
+      fi
+    - cd frontend && npx playwright test
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths: [frontend/playwright-report, frontend/test-results]

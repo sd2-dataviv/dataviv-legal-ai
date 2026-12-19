@@ -138,11 +138,16 @@ async def test_confirming_and_renewing_a_contract_moves_its_deadlines(
     assert own["expiry"]["due_date"] == str(new_end) and own["expiry"]["quote"] is None
     assert own["renewal_notice"]["due_date"] == str(new_end - timedelta(days=60))
 
+    def own_statuses(c: dict[str, Any]) -> list[str]:
+        return sorted(d["status"] for d in c["deadlines"] if d["source"] == "contract")
+
+    # the old term's deadline someone marked done stays, with who did it (gap B1)
+    assert own_statuses(c) == ["done", "open", "open"]
     c = (await client.patch(url, json={"terminated_on": str(today())}, headers=h)).json()
     assert c["state"] == "terminated" and c["notice_deadline"] is None
-    assert {d["status"] for d in c["deadlines"] if d["source"] == "contract"} == {"dismissed"}
+    assert own_statuses(c) == ["dismissed", "dismissed", "done"]
     c = (await client.patch(url, json={"terminated_on": None}, headers=h)).json()  # entered by mistake
-    assert {d["status"] for d in c["deadlines"] if d["source"] == "contract"} == {"open"}
+    assert own_statuses(c) == ["done", "open", "open"]
 
     assert (await client.patch(url, json={"expiry_date": "2001-01-01"}, headers=h)).status_code == 422
     assert (await client.patch(url, json={"notice_unit": None}, headers=h)).status_code == 422

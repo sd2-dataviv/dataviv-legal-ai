@@ -122,6 +122,9 @@ class Settings(BaseSettings):
     assistant_context_chars: int = 9000
     assistant_history_turns: int = 2
     assistant_verifier: Literal["lexical", "model"] = "lexical"  # "model" adds one extra model call
+    # Summarise reads a long document in parts of assistant_context_chars each, summarises each part, then
+    # combines them (one model call per part, plus one). Beyond this many parts the answer says how much was read.
+    assistant_summary_max_parts: int = 8
 
     # Review tables (Step 3): one model call per document; jobs yield to uploads every few documents.
     review_context_chars: int = 7000
@@ -130,6 +133,9 @@ class Settings(BaseSettings):
     # Contracts and deadlines (Step 7). Passages with dates ahead are read in groups of review_context_chars.
     deadline_max_calls: int = 12  # per document; anything beyond is reported, never skipped silently
     contract_expiring_days: int = 90  # a contract this close to its end counts as "expiring"
+    # Read new agreements for dates as soon as they are indexed (a signed contract's copy is always read).
+    # Older documents are read with "Read every matter"; 0 days reads only contracts' own documents.
+    contracts_auto_read_days: int = Field(default=2, ge=0, le=365)
 
     cors_origins: list[str] = ["http://localhost:3000"]
 
@@ -205,7 +211,8 @@ class Settings(BaseSettings):
 
     # Reminder e-mails (Step 10): each morning, everyone with deadlines in their reminder window or overdue gets one
     # digest. none = off; fake = kept in memory (tests); smtp = sent through the firm's mail server.
-    mail_backend: Literal["none", "fake", "smtp"] = "none"
+    # auto = send through SMTP as soon as a mail server and sender are set; none = never send (gap C13)
+    mail_backend: Literal["auto", "none", "fake", "smtp"] = "auto"
     smtp_host: str | None = None
     smtp_port: int = 587
     smtp_username: str | None = None

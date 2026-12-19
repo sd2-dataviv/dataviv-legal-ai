@@ -956,3 +956,44 @@ export function label(s: string): string {
   const t = s.replace(/_/g, " ");
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
+
+// ---------------------------------------------------------------- documents: corrected type, reading scans again
+// (gaps B8 and C11). The list and detail endpoints also return these fields on every document.
+
+export type DocTypeSource = "auto" | "manual";
+export type DocExtra = { doc_type_source: DocTypeSource; doc_type_set_at: string | null; ocr_ready: boolean };
+
+/** The fields above, read from a document the list or detail endpoint returned. */
+export function docExtra(d: Doc): DocExtra {
+  const x = d as Doc & Partial<DocExtra>;
+  return { doc_type_source: x.doc_type_source ?? "auto", doc_type_set_at: x.doc_type_set_at ?? null, ocr_ready: !!x.ocr_ready };
+}
+
+export const documentsApi = {
+  /** Correct the type; reading the document again keeps it. */
+  setType: (id: string, doc_type: string) => json<Doc & DocExtra>("PUT", `/v1/documents/${id}/type`, { doc_type }),
+  /** Read the current version again, e.g. once OCR is set up. */
+  reprocess: (id: string) => json<{ job_id: string }>("POST", `/v1/documents/${id}/reprocess`),
+};
+
+/** Older documents carry the pipeline's terse wording; say it plainly. */
+export function docError(d: Doc): string {
+  if (d.error === "Awaiting OCR - no text layer" || d.error === SCAN_NOT_READ) return scanText(docExtra(d).ocr_ready);
+  return d.error ?? "";
+}
+
+const SCAN_NOT_READ = "This looks like a scan. Text could not be read because OCR is not set up.";
+
+function scanText(ocrReady: boolean): string {
+  return ocrReady ? "This looks like a scan and has not been read yet. Open it and choose Read again." : SCAN_NOT_READ;
+}
+
+/** Pages that look scanned and were not read, on a document whose other pages were read. */
+export function scanNote(d: Doc): string | null {
+  const n = d.ocr_pending_pages.length;
+  if (!n) return null;
+  const pages = n === 1 ? `Page ${d.ocr_pending_pages[0]} looks` : `${n} pages look`;
+  return docExtra(d).ocr_ready
+    ? `${pages} scanned and ${n === 1 ? "was" : "were"} not read yet. Open it and choose Read again.`
+    : `${pages} scanned and could not be read because OCR is not set up.`;
+}

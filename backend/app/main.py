@@ -19,14 +19,18 @@ from app.core.config import get_settings
 from app.core.embeddings import get_embedder
 from app.core.errors import install_error_handlers
 from app.db.session import dispose_engine
+from app.modules.admin.router import router as admin_router
 from app.modules.agents.router import router as agents_router
 from app.modules.assistant.router import router as assistant_router
 from app.modules.clauses.router import router as clauses_router
 from app.modules.contracts.router import router as contracts_router
+from app.modules.drafts.router import public as guest_router
 from app.modules.drafts.router import router as drafts_router
 from app.modules.esign.router import router as esign_router
 from app.modules.insights.router import router as insights_router
+from app.modules.matters import rules as matter_rules
 from app.modules.matters.router import router as matters_router
+from app.modules.notifications.router import router as notifications_router
 from app.modules.review.router import router as review_router
 from app.modules.studio.router import router as studio_router
 from app.modules.vault.router import router as vault_router
@@ -97,12 +101,16 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     install_error_handlers(app)
+    matter_rules.install(app)  # closed matters and matter membership rules from the database (0019)
     app.include_router(system.router)
     app.include_router(auth.router)
     app.include_router(matters_router)
+    app.include_router(admin_router)
     app.include_router(vault_router)
     app.include_router(assistant_router)
     app.include_router(drafts_router)
+    app.include_router(guest_router)  # guest links: no sign-in (C4)
+    app.include_router(notifications_router)
     app.include_router(esign_router)
     app.include_router(review_router)
     app.include_router(contracts_router)

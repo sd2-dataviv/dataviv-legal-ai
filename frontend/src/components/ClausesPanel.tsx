@@ -1,6 +1,7 @@
-// Draft side panel: check the draft against a playbook, and insert clauses from the firm's library (Step 10).
+// Side panel for a matter draft or a studio document: check the text against a playbook, and insert clauses from
+// the firm's library (Step 10; gap C8).
 import { useMemo, useState, type FormEvent } from "react";
-import { api, errorText, type Identity } from "../api";
+import { errorText, type Identity } from "../api";
 import { clausesApi, type ClauseCheck, type ClauseInput, type LibraryClause, type Position } from "../clauses-api";
 import { useLoad } from "../hooks";
 import { ErrorNote } from "./ui";
@@ -14,15 +15,21 @@ const POSITION: Record<Position, string> = {
 };
 const AUTHORS = new Set(["partner", "admin"]);
 
+/** What the check reads: a matter draft (its live working copy, read on the server) or the given text. */
+export type CheckTarget = { draftId: string } | { getText: () => string; studioDocumentId?: string | null; label?: string };
+
 export function ClausesPanel(props: {
-  draftId: string;
+  /** A matter draft. Use `target` instead for anything else. */
+  draftId?: string;
+  target?: CheckTarget;
   who: Identity;
-  /** Put text at the cursor; false when the draft cannot be changed now. */
+  /** Put text at the cursor; false when the text cannot be changed now. */
   onInsert: ((text: string) => boolean) | null;
 }) {
+  const target: CheckTarget | null = props.target ?? (props.draftId ? { draftId: props.draftId } : null);
   return (
     <div className="cl-panel">
-      <Check draftId={props.draftId} onInsert={props.onInsert} />
+      {target && <Check target={target} who={props.who} onInsert={props.onInsert} />}
       <Library who={props.who} onInsert={props.onInsert} />
     </div>
   );
@@ -56,8 +63,9 @@ function InsertButton(props: { text: string; onInsert: ((t: string) => boolean) 
   );
 }
 
-function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | null }) {
-  const books = useLoad(() => api.playbooks(), []);
+function Check(props: { target: CheckTarget; who: Identity; onInsert: ((t: string) => boolean) | null }) {
+  const [booksRev, setBooksRev] = useState(0);
+  const books = useLoad(() => clausesApi.playbooks(), [booksRev]);
   const [bookId, setBookId] = useState("");
   const [side, setSide] = useState("client");
   const [busy, setBusy] = useState(false);
@@ -71,7 +79,14 @@ function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | nu
     setBusy(true);
     setErr(null);
     try {
-      setOut(await clausesApi.check(props.draftId, id, side.trim() || "client"));
+      const t = props.target;
+      const who = side.trim() || "client";
+      if ("draftId" in t) setOut(await clausesApi.check(t.draftId, id, who));
+      else {
+        const text = t.getText();
+        if (!text.trim()) throw new Error("There is no text to check yet.");
+        setOut(await clausesApi.checkText({ text, playbook_id: id, side: who, studio_document_id: t.studioDocumentId ?? null, label: t.label }));
+      }
     } catch (x) {
       setErr(errorText(x));
     } finally {
@@ -82,13 +97,29 @@ function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | nu
   return (
     <section>
       <h4>Check against a playbook</h4>
+      {books.error && <ErrorNote>{books.error}</ErrorNote>}
       {books.data?.length === 0 ? (
-        <p className="muted">No playbooks yet. A partner can add one in a matter's Workflows tab, under Playbooks.</p>
+        <div className="cl-empty">
+          <p className="muted">No playbooks yet. A partner can add one in a matter's Workflows tab, under Playbooks.</p>
+          {AUTHORS.has(props.who.role) && (
+            <button
+              className="btn btn-small"
+              onClick={() =>
+                clausesApi
+                  .addStarterPlaybooks()
+                  .then(() => setBooksRev((r) => r + 1))
+                  .catch((x) => setErr(errorText(x)))
+              }
+            >
+              Add 7 starter playbooks to review
+            </button>
+          )}
+        </div>
       ) : (
         <form className="cl-check-form" onSubmit={run}>
           <select value={bookId} onChange={(e) => setBookId(e.target.value)} aria-label="Playbook">
             {(books.data ?? []).map((b) => (
-              <option key={b.id} value={b.id}>
+              <option key={b.id} value={b.id} title={b.description ?? undefined}>
                 {b.name}
               </option>
             ))}
@@ -98,11 +129,15 @@ function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | nu
             <input value={side} onChange={(e) => setSide(e.target.value)} maxLength={60} />
           </label>
           <button className="btn btn-primary btn-small" disabled={busy || !books.data?.length}>
-            {busy ? "Checking…" : "Check the draft"}
+            {busy ? "Checking…" : "draftId" in props.target ? "Check the draft" : "Check the text"}
           </button>
         </form>
       )}
-      <p className="muted cl-small">Reads the draft as it is now, including changes not saved as a version yet.</p>
+      <p className="muted cl-small">
+        {"draftId" in props.target
+          ? "Reads the draft as it is now, including changes not saved as a version yet."
+          : "Reads the text as it is now, including edits you have not saved."}
+      </p>
       {err && <ErrorNote>{err}</ErrorNote>}
       {out && (
         <div className="cl-results">
@@ -114,7 +149,7 @@ function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | nu
             ))}
           </p>
           {out.truncated && (
-            <p className="cl-warn">The draft is long: only its first {out.checked_chars.toLocaleString("en-IN")} characters were read.</p>
+            <p className="cl-warn">The text is long: only its first {out.checked_chars.toLocaleString("en-IN")} characters were read.</p>
           )}
           <ol className="cl-rows">
             {out.clauses.map((r) => (
@@ -125,7 +160,7 @@ function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | nu
                 {r.quote && (
                   <p className="cl-quote">
                     <q>{r.quote}</q>
-                    {r.quote_found === false && <span className="cl-warn"> These words are not in the draft: do not rely on this.</span>}
+                    {r.quote_found === false && <span className="cl-warn"> These words are not in the text: do not rely on this.</span>}
                   </p>
                 )}
                 {r.reason && <p>{r.reason}</p>}
@@ -140,7 +175,7 @@ function Check(props: { draftId: string; onInsert: ((t: string) => boolean) | nu
             ))}
           </ol>
           <p className="muted cl-small">
-            {out.playbook_name} v{out.playbook_version} · {out.model}. The AI can be wrong: read each point in the draft.
+            Checked against {out.playbook_name} (version {out.playbook_version}). The AI can be wrong: read each point in the text.
           </p>
         </div>
       )}

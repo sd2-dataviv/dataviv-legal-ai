@@ -140,6 +140,17 @@ def _contract(title: str, end: date | None, **kw: Any) -> ContractOut:
         "updated_at": "2026-01-01T00:00:00Z",
         "can_edit": True,
         "access": "edit",
+        "stage": "signed",
+        "draft_id": None,
+        "contract_type": None,
+        "owner": None,
+        "department": None,
+        "counterparty": None,
+        "client": "Client",
+        "amount": None,
+        "currency": None,
+        "signed_on": None,
+        "ends_on": end,
     }
     return ContractOut(**{**base, **kw})
 

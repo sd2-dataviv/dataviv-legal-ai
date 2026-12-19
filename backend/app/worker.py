@@ -93,6 +93,20 @@ async def sweep_reminders() -> int:
     return await send_due_reminders()
 
 
+async def sweep_notifications() -> int:
+    """Send notification e-mails that are waiting or failed before (C5); a no-op when mail is off."""
+    from app.modules.notifications.mailer import sweep
+
+    return await sweep()
+
+
+async def sweep_new_documents() -> int:
+    """Queue reading for dates of signed contracts' copies and newly indexed agreements (gaps A2, C10)."""
+    from app.modules.contracts.autoread import sweep
+
+    return await sweep()
+
+
 async def worker_loop(stop: asyncio.Event | None = None) -> None:
     s = get_settings()
     poll = s.worker_poll_seconds
@@ -100,6 +114,8 @@ async def worker_loop(stop: asyncio.Event | None = None) -> None:
     loop = asyncio.get_running_loop()
     next_sweep = loop.time() + 5.0
     next_reminders = loop.time() + 30.0
+    next_read = loop.time() + 20.0
+    next_notifications = loop.time() + 20.0
     while stop is None or not stop.is_set():
         try:
             ran = await run_pending(max_jobs=10)
@@ -122,6 +138,22 @@ async def worker_loop(stop: asyncio.Event | None = None) -> None:
                     log.info("sent %d reminder e-mail(s)", mailed)
             except Exception:
                 log.exception("reminder sweep failed")
+        if loop.time() >= next_notifications:
+            next_notifications = loop.time() + 60.0
+            try:
+                emailed = await sweep_notifications()
+                if emailed:
+                    log.info("sent %d notification e-mail(s)", emailed)
+            except Exception:
+                log.exception("notification e-mail sweep failed")
+        if loop.time() >= next_read:
+            next_read = loop.time() + 60.0
+            try:
+                queued = await sweep_new_documents()
+                if queued:
+                    log.info("queued %d new document(s) to read for dates", queued)
+            except Exception:
+                log.exception("new-document sweep failed")
         if ran == 0:
             await asyncio.sleep(poll)
 

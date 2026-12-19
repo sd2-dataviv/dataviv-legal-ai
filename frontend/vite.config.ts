@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -18,4 +19,10 @@ export default defineConfig(({ command }) => ({
     },
   },
   build: { outDir: "dist", emptyOutDir: true },
+  // Unit tests (npm test): pure helpers and components in a simulated browser. Browser tests live in e2e/.
+  test: {
+    environment: "jsdom",
+    include: ["src/**/*.test.{ts,tsx}"],
+    restoreMocks: true,
+  },
 }));

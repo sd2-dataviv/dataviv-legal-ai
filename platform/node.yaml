@@ -1,6 +1,11 @@
 # Workflow Platform (WorkflowHub): this project is an APPLICATION (a screen people open), not a node.
 # No path and no inputs/outputs - that is what makes it an application. The Open button goes to the
 # "web" service on this port; "/" redirects to the console at /ui/.
+#
+# Runs as production (docker-compose.yml: DATAVIV_ENV=prod, platform sign-in, e-signature off until DocuSign is set
+# up, so signing is never simulated). Firm admins manage people, walls and the audit log on the Admin screen, which
+# also says where the AI runs. The admin endpoints are NOT in the shared API below: other apps and agents never
+# change roles or read the audit log.
 name: Dataviv AI OS
 key: dataviv_ai_os          # permanent identity: never change it (uploading the same key adds a new version)
 description: Legal AI workspace for Indian law firms - matters, document search, cited answers, drafts, approvals and e-signature.

@@ -370,3 +370,142 @@
   border-radius: var(--radius);
   padding: 8px 12px;
 }
+
+/* Where a document is kept (matter, shared, only you) in the list */
+.studio-item-place {
+  color: var(--blue);
+}
+
+/* Document with a tool panel beside it: clauses and playbooks, edit history, who can see it */
+.studio-doc-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 20px;
+  max-width: 1360px;
+  align-items: start;
+}
+.studio-doc-body {
+  min-width: 0;
+}
+.studio-side {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  padding: 14px;
+}
+.studio-side-hint {
+  font-size: 12.5px;
+  margin: 0 0 10px;
+}
+.studio-doc-actions .btn.is-on {
+  background: var(--green-soft);
+  color: var(--green-strong);
+}
+.studio-tool h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--navy);
+}
+.studio-tool p {
+  font-size: 13px;
+}
+
+/* Someone saved first: keep mine / take theirs / view theirs */
+.studio-clash {
+  margin-top: 12px;
+  background: var(--amber-soft);
+  color: var(--ink);
+  border: 1px solid var(--amber);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.studio-clash > p {
+  margin: 0 0 8px;
+}
+.studio-clash .row {
+  gap: 8px;
+}
+.studio-theirs {
+  margin-top: 10px;
+}
+.studio-theirs .studio-paper {
+  max-height: 50vh;
+  overflow: auto;
+}
+
+/* Edit history */
+.studio-saves {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.studio-saves li {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.studio-saves li.is-current {
+  border-color: var(--green);
+}
+.studio-saves .chip {
+  margin-left: 6px;
+}
+.studio-saves .row {
+  gap: 6px;
+  margin-top: 6px;
+}
+.studio-saves .studio-paper {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 12px;
+  font-size: 12.5px;
+}
+
+/* Who can see it */
+.studio-shares {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.studio-shares li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.studio-shares li > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.studio-share-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.studio-share-add select {
+  min-width: 0;
+}
+.studio-move {
+  margin-top: 14px;
+}
+
+@media (max-width: 1100px) {
+  .studio-doc-split {
+    grid-template-columns: 1fr;
+  }
+  .studio-side {
+    position: static;
+    max-height: none;
+  }
+}

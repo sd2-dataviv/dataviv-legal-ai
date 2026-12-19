@@ -1,8 +1,19 @@
 # Step 6 — Drafting studio (add-on)
 
 Write a contract, legal notice, reply, affidavit, power of attorney, opinion or letter **from the lawyer's own
-facts**, with no matter and no uploaded documents. Documents are kept in a firm-wide history and downloaded as
-Word. They are never linked to a matter.
+facts**, with no matter and no uploaded documents. Documents are downloaded as Word.
+
+> **Changed in December 2026 (gaps B12, C1, C8; migration 0018).** A studio document is no longer firm-wide.
+> - It is private to its author until shared ("can read" or "can edit") with named colleagues, or it belongs to a
+>   matter, chosen when it is written or later, and then follows that matter's access rules and ethical walls
+>   (viewers read only). A firm role alone (partner, admin) gives no access. Existing documents became private to
+>   their authors.
+> - Every save of hand edits is kept as a version that can be listed, viewed and restored. A save names the version
+>   it was edited from; if a colleague saved in between, the save is refused (409) with who and when, and the
+>   screen offers "Keep mine", "Take theirs" or "View theirs".
+> - The clause library and playbook check are in the studio's "Clauses and playbooks" panel.
+> - A studio document can be sent into a matter as a draft, where it gets co-editing, comments, approval and
+>   signature (`POST /v1/matters/{id}/drafts/from-studio`, see the drafts API).
 
 It is a self-contained add-on. Nothing in the Assistant, Drafts, Matters or Vault modules changed. What the add-on
 touches outside its own files:

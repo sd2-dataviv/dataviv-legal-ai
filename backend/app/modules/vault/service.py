@@ -1,6 +1,8 @@
 """Vault business logic: upload, list, detail, download, delete, citation lookup, search."""
 
+import asyncio
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -18,13 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import audit
 from app.core.config import get_settings
-from app.core.errors import AppError, Forbidden, NotFound
+from app.core.errors import AppError, Conflict, Forbidden, NotFound, Unprocessable
 from app.core.models import Job
 from app.core.permissions import accessible_matter_ids, require_matter_access
 from app.core.security import Principal
 from app.core.storage import content_key, get_storage
 from app.core.vectors import Scope
+from app.db.session import after_commit, tenant_session
 from app.modules.vault import hybrid
+from app.modules.vault.classify import DOC_TYPES
 from app.modules.vault.extract import UnsupportedFile, mime_for
 from app.modules.vault.models import Chunk, Document, DocumentVersion
 from app.modules.vault.schemas import (
@@ -40,6 +44,7 @@ from app.modules.vault.schemas import (
 )
 
 READ_ONLY_ROLES = frozenset({"viewer"})
+log = logging.getLogger("dataviv.vault")
 
 
 class TooManyFiles(AppError):
@@ -359,6 +364,102 @@ async def delete_document(db: AsyncSession, p: Principal, document_id: uuid.UUID
     await audit.record(db, p, "document.delete", "document", doc.id, doc.matter_id, {"title": doc.title})
     # Vectors too (best effort: a vector without its passage row is dropped at query time anyway)
     await hybrid.remove_documents(p.firm_id, [doc.id])
+
+
+# --------------------------------------------------------------------------- corrections (gaps B8, C11)
+
+_background: set[asyncio.Task[None]] = set()  # keep a reference so a running task is not collected
+
+
+async def _retag_vectors(firm_id: uuid.UUID, document_id: uuid.UUID) -> None:
+    """Re-store a document's vectors with its corrected type, so search filters by type find them.
+    Best effort: the database is the source of truth and filters by type again on every search."""
+    if hybrid.parts() is None:
+        return
+    try:
+        async with tenant_session(firm_id) as db:
+            doc = await db.get(Document, document_id)
+            if doc is None or doc.deleted_at is not None:
+                return
+            rows = (
+                await db.execute(
+                    select(Chunk.id, Chunk.matter_id, Chunk.version_id, Chunk.text)
+                    .where(Chunk.document_id == document_id)
+                    .order_by(Chunk.ordinal)
+                )
+            ).all()
+            doc_type = doc.doc_type
+        passages = [hybrid.Passage(r[0], r[1], document_id, r[2], doc_type, r[3]) for r in rows]
+        model = await hybrid.index_document(firm_id, document_id, passages)
+        if model and passages:
+            await hybrid.mark_embedded(firm_id, [x.chunk_id for x in passages], model)
+    except Exception:  # never fails the correction itself
+        log.warning("could not re-tag the vectors of document %s", document_id, exc_info=True)
+
+
+async def set_document_type(
+    db: AsyncSession, p: Principal, document_id: uuid.UUID, doc_type: str
+) -> Document:
+    """A person corrects the type. Audited; re-reading the document never overwrites it."""
+    if doc_type not in DOC_TYPES:
+        raise Unprocessable(f"Unknown type {doc_type!r}. Choose one of: {', '.join(DOC_TYPES)}")
+    doc = await _document_for_write(db, p, document_id)
+    before = doc.doc_type
+    doc.doc_type, doc.doc_type_source = doc_type, "manual"
+    doc.doc_type_set_by, doc.doc_type_set_at = p.user_id, datetime.now(UTC)
+    await audit.record(
+        db, p, "document.type_set", "document", doc.id, doc.matter_id, {"from": before, "to": doc_type}
+    )
+    await db.flush()
+    await db.refresh(doc)
+    if before != doc_type:
+        firm_id = p.firm_id
+
+        async def retag() -> None:
+            task = asyncio.create_task(_retag_vectors(firm_id, document_id))
+            _background.add(task)
+            task.add_done_callback(_background.discard)
+
+        after_commit(db, retag)
+    return doc
+
+
+async def reprocess(db: AsyncSession, p: Principal, document_id: uuid.UUID) -> uuid.UUID:
+    """Read the current version again (e.g. once OCR is set up). Returns the ingest job's id."""
+    doc = await _document_for_write(db, p, document_id)
+    if doc.current_version_id is None:
+        raise NotFound("No stored version")
+    if doc.status in ("queued", "processing"):
+        raise Conflict("The document is already being read")
+    doc.status, doc.error = "queued", None
+    job = Job(
+        firm_id=p.firm_id,
+        matter_id=doc.matter_id,
+        kind="ingest",
+        status="queued",
+        total=1,
+        done=0,
+        created_by=p.user_id,
+        payload={"version_ids": [str(doc.current_version_id)]},
+        current_step="queued 1 file(s)",
+    )
+    db.add(job)
+    await db.flush()
+    await audit.record(
+        db,
+        p,
+        "document.reprocess",
+        "document",
+        doc.id,
+        doc.matter_id,
+        {"job_id": str(job.id), "ocr_ready": ocr_ready(), "pages_waiting": len(doc.ocr_pending_pages or [])},
+    )
+    return job.id
+
+
+def ocr_ready() -> bool:
+    """Is a text reader (OCR service) configured for scanned pages?"""
+    return bool(get_settings().ocr_url)
 
 
 _SEARCH_SQL = text(

@@ -176,7 +176,24 @@ async def principal_from_bearer(token: str) -> Principal:
     """Who a bearer token belongs to: the platform's token with platform sign-in on, otherwise our own."""
     if get_settings().platform_sso:
         return await principal_for_platform_user(await identity_from_platform_token(token))
-    return principal_from_token(token)
+    return await current_account(principal_from_token(token))
+
+
+async def current_account(p: Principal) -> Principal:
+    """Our own tokens (dev identities, OIDC) carry a role from when they were issued. The account as it is now
+    decides: a firm admin may have changed the role or switched the account off since (platform sign-in reads
+    the account on every request already, in platform_sign_in)."""
+    async with tenant_session(p.firm_id) as db:
+        row = (
+            await db.execute(text("SELECT role, is_active FROM users WHERE id = :u"), {"u": p.user_id})
+        ).first()
+    if row is None:
+        raise Unauthorised("Invalid or expired token")
+    if not row.is_active:
+        raise Forbidden(REFUSALS["inactive"])
+    if row.role == p.role:
+        return p
+    return Principal(user_id=p.user_id, firm_id=p.firm_id, role=cast(Role, row.role), email=p.email)
 
 
 async def platform_password_login(email: str, password: str) -> str:

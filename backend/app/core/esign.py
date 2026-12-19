@@ -554,6 +554,12 @@ def backend(transport: httpx.AsyncBaseTransport | None = None) -> ESignBackend |
     if s.esign_backend == "none":
         return None
     if s.esign_backend == "fake":
+        if s.env in ("staging", "prod"):  # test mode signs nothing: never on a live server (gap C19)
+            raise ESignError(
+                "E-signature is in test mode (DATAVIV_ESIGN_BACKEND=fake), which is not allowed on a live server. "
+                "Connect DocuSign or switch e-signature off.",
+                fixable=True,
+            )
         return FakeESign(s.storage_dir / "_esign_fake")
     key = (
         s.docusign_integration_key,

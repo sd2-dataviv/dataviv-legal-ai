@@ -57,7 +57,6 @@ const TOOL_TEXT: Record<string, string> = {
 };
 const POLICY_TEXT = { auto: "runs at once", confirm: "you confirm", manager: "lead approves" } as const;
 const live = (s: AgentRunStatus) => s === "queued" || s === "running" || s === "waiting_subagents";
-const money = (n: number) => (n ? `$${n.toFixed(4)}` : "$0");
 const runClass = (s: AgentRunStatus) =>
   s === "waiting_subagents" ? "running" : s === "stopped" ? "cancelled" : s === "succeeded" ? "succeeded" : s;
 
@@ -185,7 +184,7 @@ function StartAgent(props: { matterId: string; onCancel: () => void; onStarted: 
             <strong>{a.name}</strong>
             <span>{a.description}</span>
             <span className="muted">
-              Up to {a.max_steps} steps, ${a.max_cost_usd.toFixed(2)}
+              Up to {a.max_steps} steps
               {a.builtin ? "" : ` · firm version ${a.version}`}
             </span>
           </button>
@@ -296,8 +295,7 @@ function AgentRun(props: {
                 </button>
               </>
             )}{" "}
-            · started by {r.created_by.name} {when(r.created_at)} · step {r.steps_used} of {r.max_steps} · {money(r.cost_usd)} of $
-            {r.max_cost_usd.toFixed(2)}
+            · started by {r.created_by.name} {when(r.created_at)} · step {r.steps_used} of {r.max_steps}
           </p>
         </div>
         <span className={`run-chip run-${runClass(r.status)}`}>{RUN_TEXT[r.status]}</span>
@@ -363,11 +361,6 @@ function AgentRun(props: {
               </span>
               <strong>{TOOL_TEXT[s.tool] ?? s.tool}</strong>
               <span className={`tl-status st-${STEP_CLASS[s.status]}`}>{STEP_TEXT[s.status]}</span>
-              {s.model && (
-                <span className="muted tl-cost" title={`${s.model} · ${s.input_tokens + s.output_tokens} tokens`}>
-                  {money(s.cost_usd)}
-                </span>
-              )}
             </div>
             {s.thought && <p className="agent-thought">{s.thought}</p>}
             {s.tool !== "final_answer" && Object.keys(s.arguments).length > 0 && <Args args={s.arguments} />}
@@ -396,7 +389,7 @@ function AgentRun(props: {
                       {c.goal.split("Document: ").pop()}
                     </button>{" "}
                     <span className="muted">
-                      · {RUN_TEXT[c.status]} · {c.steps_used} steps · {money(c.cost_usd)}
+                      · {RUN_TEXT[c.status]} · {c.steps_used} steps
                     </span>
                   </li>
                 ))}

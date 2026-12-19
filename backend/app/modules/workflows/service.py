@@ -25,6 +25,7 @@ from app.core.models import Job, User
 from app.core.permissions import (
     EDIT_ROLES,
     MANAGER_ROLES,
+    NON_APPROVER_ROLES,
     accessible_matter_ids,
     matter_role,
     require_matter_access,
@@ -292,6 +293,8 @@ async def _steps(db: AsyncSession, run_id: uuid.UUID) -> list[WorkflowStep]:
 
 def can_decide(p: Principal, approval: Approval, run: WorkflowRun, role: str | None) -> bool:
     if approval.status != "pending" or p.user_id == run.created_by or role is None:
+        return False
+    if p.role in NON_APPROVER_ROLES:  # paralegals and juniors never approve, whatever old data says (gap C21)
         return False
     if approval.required_role == "firm_partner":
         return p.role == "partner"
@@ -571,6 +574,18 @@ async def decide(db: AsyncSession, p: Principal, approval_id: uuid.UUID, body: D
         run.id,
         run.matter_id,
         {"approval_id": str(approval.id), "step": step.step_key, "comment": comment},
+    )
+    from app.core.notify import notify  # tell whoever started the run (C5)
+
+    decided = "approved" if approval.status == "approved" else "rejected"
+    await notify(
+        db,
+        p.firm_id,
+        [run.created_by],
+        f"workflow.{decided}",
+        f"{names.get(p.user_id, 'The approver')} {decided} a step of the workflow “{run.name}”",
+        comment,
+        f"/matters/{run.matter_id}/workflows/{run.id}",
     )
     return await run_detail(db, p, run.id)
 

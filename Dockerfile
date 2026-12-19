@@ -25,16 +25,17 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 ARG SEMANTIC=1
 RUN uv venv /opt/venv
 ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH
-COPY backend/pyproject.toml /tmp/pyproject.toml
+COPY backend/pyproject.toml backend/constraints.txt /tmp/
+# constraints.txt pins every package to the versions tested together (pyproject.toml keeps the ranges).
 # (no BuildKit cache mount, so the file also builds on hosts using the classic builder)
 RUN if [ "$SEMANTIC" = "1" ]; then \
       echo "[deps] installing CPU PyTorch for local embeddings"; \
       uv pip install --index-url https://download.pytorch.org/whl/cpu torch && \
       echo "[deps] installing API dependencies + sentence-transformers" && \
-      uv pip install -r /tmp/pyproject.toml --extra local-embeddings; \
+      uv pip install -r /tmp/pyproject.toml -c /tmp/constraints.txt --extra local-embeddings; \
     else \
       echo "[deps] installing API dependencies (no local embeddings)"; \
-      uv pip install -r /tmp/pyproject.toml; \
+      uv pip install -r /tmp/pyproject.toml -c /tmp/constraints.txt; \
     fi
 
 # ------------------------------------------------------------------ 3. runtime

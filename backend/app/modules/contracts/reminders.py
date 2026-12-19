@@ -2,7 +2,9 @@
 
 From `reminder_hour` (India time), each person gets at most one digest a day of the open deadlines that are overdue
 or inside their reminder window (due date minus `remind_days`). A deadline goes to the person it is assigned to;
-an unassigned one goes to the matter's leads. A failed send is recorded and tried again at the next sweep that day.
+an unassigned one goes to the matter's leads, and so does one whose assignee can no longer act on it: walled
+off, taken off the matter or deactivated (gap B2). A date the model read and nobody has checked says so (gap B11).
+A failed send is recorded and tried again at the next sweep that day.
 """
 
 import logging
@@ -82,7 +84,8 @@ def compose(to: User, items: list[Item], on: date) -> mail.Mail:
         d, matter, contract = i
         what, of = _what(d, contract)
         about = f" ({of})" if of else ""
-        return f"- {_day(d.due_date)}, {_when(d.due_date, on)}: {what}{about}. Matter: {matter}"
+        unchecked = " [NOT CHECKED: read by AI from the document]" if d.confirmed_by is None else ""
+        return f"- {_day(d.due_date)}, {_when(d.due_date, on)}: {what}{about}{unchecked}. Matter: {matter}"
 
     def row(i: Item) -> str:
         d, matter, contract = i
@@ -92,6 +95,12 @@ def compose(to: User, items: list[Item], on: date) -> mail.Mail:
             f"<span style='color:#5e6878'>{escape(_when(d.due_date, on))}</span></td>"
             f"<td style='padding:4px 0'>{escape(what)}"
             + (f" <span style='color:#5e6878'>({escape(of)})</span>" if of else "")
+            + (
+                " <span style='color:#8a4b00;background:#fff3d6;padding:0 4px;border-radius:3px'>"
+                "Not checked: read by AI</span>"
+                if d.confirmed_by is None
+                else ""
+            )
             + f"<br><span style='color:#5e6878'>{escape(matter)}</span></td></tr>"
         )
 
@@ -107,6 +116,16 @@ def compose(to: User, items: list[Item], on: date) -> mail.Mail:
                 f"<h3 style='color:#142640;margin:16px 0 6px'>{label}</h3><table style='border-collapse:collapse'>"
                 f"{rows(group)}</table>"
             )
+    unchecked = sum(1 for d, _, _ in items if d.confirmed_by is None)
+    if unchecked:
+        warn = (
+            f"{unchecked} of these date{'s were' if unchecked != 1 else ' was'} read from a document by AI and "
+            "nobody has checked {} against the document yet. Check before relying on {}.".format(
+                *(("them", "them") if unchecked != 1 else ("it", "it"))
+            )
+        )
+        parts_text += [warn, ""]
+        parts_html.append(f"<p style='color:#8a4b00'>{escape(warn)}</p>")
     tail = "Open Contracts & deadlines in Dataviv AI OS to mark them done, change the date or assign them."
     parts_text += [
         tail + (f" {link}" if link else ""),
@@ -135,7 +154,11 @@ async def due_items(db: AsyncSession, on: date) -> dict[uuid.UUID, list[Item]]:
             select(Deadline, Matter.title, Contract.title)
             .join(Matter, Matter.id == Deadline.matter_id)
             .outerjoin(Contract, (Contract.id == Deadline.contract_id) & Contract.deleted_at.is_(None))
-            .where(Deadline.status == "open", Deadline.due_date - Deadline.remind_days <= on)
+            .where(
+                Deadline.status == "open",
+                Deadline.due_date - Deadline.remind_days <= on,
+                Matter.status != "closed",  # a closed matter's dates need nobody (gap C22)
+            )
             .order_by(Deadline.due_date)
         )
     ).all()
@@ -151,15 +174,27 @@ async def due_items(db: AsyncSession, on: date) -> dict[uuid.UUID, list[Item]]:
         )
     ).all():
         leads[mid].append(uid)
+    people = {d.assigned_to for d, _, _ in rows if d.assigned_to} | {u for us in leads.values() for u in us}
+    active = set(
+        (await db.scalars(select(User.id).where(User.id.in_(list(people)), User.is_active.is_(True)))).all()
+    )
     out: dict[uuid.UUID, list[Item]] = defaultdict(list)
     allowed: dict[tuple[uuid.UUID, uuid.UUID], bool] = {}
+
+    async def can_act(uid: uuid.UUID, matter_id: uuid.UUID) -> bool:
+        key = (uid, matter_id)
+        if (
+            key not in allowed
+        ):  # someone walled off, taken off the matter or deactivated gets nothing about it
+            allowed[key] = uid in active and await user_matter_role(db, uid, matter_id) is not None
+        return allowed[key]
+
     for d, matter, contract in rows:
-        for uid in [d.assigned_to] if d.assigned_to else leads.get(d.matter_id, []):
-            key = (uid, d.matter_id)
-            if key not in allowed:  # someone walled off or taken off the matter since gets nothing about it
-                allowed[key] = await user_matter_role(db, uid, d.matter_id) is not None
-            if allowed[key]:
-                out[uid].append((d, matter, contract))
+        to = [d.assigned_to] if d.assigned_to and await can_act(d.assigned_to, d.matter_id) else []
+        if not to:  # unassigned, or the assignee cannot act: the matter's leads (gap B2)
+            to = [uid for uid in leads.get(d.matter_id, []) if await can_act(uid, d.matter_id)]
+        for uid in to:
+            out[uid].append((d, matter, contract))
     return out
 
 

@@ -368,12 +368,6 @@ function Grid(props: {
         {tot.failed > 0 && <span className="v v-unsupported">{tot.failed} failed</span>}
         {tot.reviewed > 0 && <span className="muted"> · {tot.reviewed} reviewed by a person</span>}
         {tot.edited > 0 && <span className="muted"> · {tot.edited} corrected</span>}
-        {tot.input_tokens > 0 && (
-          <span className="ans-meta" title={`${(tot.input_tokens + tot.output_tokens).toLocaleString("en-GB")} tokens`}>
-            {" "}
-            · AI cost ${tot.cost_usd.toFixed(4)}
-          </span>
-        )}
       </p>
 
       <div className="review-body">

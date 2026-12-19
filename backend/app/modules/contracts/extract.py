@@ -43,8 +43,10 @@ from app.modules.contracts.dates import (
     parse_period,
     today,
 )
+from app.modules.contracts.lifecycle import guess_counterparty, guess_type
 from app.modules.contracts.models import Contract, Deadline, DeadlineScan
 from app.modules.contracts.sync import REMIND_DAYS, needed_notice, sync_contract_deadlines
+from app.modules.matters.models import Matter
 from app.modules.review.extract import (
     Field,
     FieldAnswer,
@@ -660,6 +662,13 @@ async def scan_document(
             changed = merge_terms(contract, *terms)
             if changed and contract.confirmed_by is not None:  # blanks were filled in: needs another look
                 contract.confirmed_by = contract.confirmed_at = None
+            # First guesses a person can change: its type from its title, the other side from its parties
+            contract.contract_type = contract.contract_type or guess_type(contract.title, doc.title)
+            if contract.counterparty is None:
+                matter = await db.get(Matter, doc.matter_id)
+                contract.counterparty = guess_counterparty(
+                    contract.parties, matter.client_name if matter else None
+                )
             contract.updated_at = datetime.now(UTC)
             await db.flush()
             await sync_contract_deadlines(db, contract, user_id)

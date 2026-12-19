@@ -195,8 +195,6 @@ export function SearchTab(props: {
                 <span className="hit-foot">
                   <span className={`chip chip-match-${h.match}`}>{MATCH_TEXT[h.match]}</span>{" "}
                   {label(h.doc_type)}
-                  {h.similarity !== null && ` · ${Math.round(h.similarity * 100)}% similar`} · score{" "}
-                  {h.score.toFixed(3)}
                 </span>
               </button>
             </li>

@@ -1,0 +1,98 @@
+/* Admin screen (firm administration) */
+.admin {
+  display: grid;
+  gap: 14px;
+}
+.admin-sections {
+  justify-self: start;
+}
+.admin-intro {
+  margin: 0 0 12px;
+  max-width: 80ch;
+}
+.admin-ai-note {
+  margin: 0;
+}
+.admin-table td small {
+  display: block;
+}
+.admin-table select {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  background: #fff;
+}
+.admin-off td {
+  color: var(--muted);
+}
+.note-inline-warn {
+  color: var(--amber);
+  font-weight: 600;
+}
+.admin-table .walls .btn {
+  margin-top: 6px;
+}
+.admin-wall-form {
+  margin-top: 16px;
+}
+.admin-wall-fields {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) minmax(200px, 2fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.admin-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  align-items: end;
+  margin-bottom: 12px;
+}
+.admin-filter-actions {
+  display: flex;
+  gap: 8px;
+}
+.admin-audit td {
+  font-size: 13px;
+}
+.admin-detail {
+  max-width: 420px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.admin-setup {
+  display: grid;
+  gap: 14px;
+  max-width: 900px;
+}
+.admin-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 18px;
+  margin: 0;
+}
+.admin-facts dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+.admin-facts dd {
+  margin: 0;
+}
+@media (max-width: 900px) {
+  .admin-wall-fields {
+    grid-template-columns: 1fr;
+  }
+  .admin-table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+.matter-details {
+  margin-bottom: 16px;
+}
+.matter-details .toolbar {
+  margin-bottom: 0;
+}
+.matter-details .form {
+  margin-top: 12px;
+}

@@ -663,6 +663,7 @@ async def run_approval(ctx: StepContext) -> StepResult:
             ctx.matter_id,
             {"approval_id": str(approval.id), "role": role, "step": ctx.step_key},
         )
+        await notify_approvers(db, ctx, role, message)
         return {
             "approval_id": str(approval.id),
             "status": "pending",
@@ -672,6 +673,40 @@ async def run_approval(ctx: StepContext) -> StepResult:
         }
 
     return StepResult("waiting", apply=apply)
+
+
+async def notify_approvers(db: AsyncSession, ctx: StepContext, role: str, message: str) -> None:
+    """Tell the people who may decide (C5): leads and partners on the matter, or partners for a firm_partner
+    step; never the person who started the run, paralegals or clients."""
+    from app.core.models import User
+    from app.core.notify import notify
+    from app.core.permissions import MANAGER_ROLES, user_matter_role
+    from app.modules.matters.models import MatterMember
+
+    rows = (
+        await db.execute(
+            select(MatterMember.user_id, MatterMember.matter_role, User.role)
+            .join(User, User.id == MatterMember.user_id)
+            .where(MatterMember.matter_id == ctx.matter_id, User.is_active.is_(True))
+        )
+    ).all()
+    people = []
+    for uid, matter_role, firm_role in rows:
+        if uid == ctx.principal.user_id or firm_role in ("paralegal", "client"):
+            continue
+        if (firm_role != "partner") if role == "firm_partner" else (matter_role not in MANAGER_ROLES):
+            continue
+        if await user_matter_role(db, uid, ctx.matter_id) is not None:  # walls win
+            people.append(uid)
+    await notify(
+        db,
+        ctx.firm_id,
+        people,
+        "workflow.approval_requested",
+        f"A step of the workflow “{ctx.run_name}” needs your approval",
+        message,
+        f"/matters/{ctx.matter_id}/workflows/{ctx.run_id}",
+    )
 
 
 # --------------------------------------------------------------------------- output document

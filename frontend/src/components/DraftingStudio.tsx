@@ -1,10 +1,21 @@
 // Drafting studio add-on: write contracts, legal notices, affidavits, letters and other documents from a
-// template and the lawyer's facts, without a matter. Firm-wide history; download as Word.
+// template and the lawyer's facts. A document is kept in a matter (its members see it) or kept private to its
+// owner, who can share it. Every saved edit is kept; download as Word; check against a playbook.
 
-import { useMemo, useState, type FormEvent } from "react";
-import { errorText, when, type Identity } from "../api";
+import { useMemo, useRef, useState, type FormEvent } from "react";
+import { api, errorText, when, type Identity, type Matter } from "../api";
 import { useLoad } from "../hooks";
-import { studio, type StudioDetail, type StudioDoc, type StudioEvent, type StudioTemplate } from "../studio-api";
+import {
+  isEditConflict,
+  studio,
+  type ShareAccess,
+  type StudioDetail,
+  type StudioDoc,
+  type StudioEvent,
+  type StudioSaveDetail,
+  type StudioTemplate,
+} from "../studio-api";
+import { ClausesPanel } from "./ClausesPanel";
 import { Empty, ErrorNote } from "./ui";
 import "./studio.css";
 
@@ -14,6 +25,7 @@ const STATUS_TEXT: Record<string, string> = { streaming: "Writing", complete: "R
 
 export function DraftingStudio({ who }: { who: Identity }) {
   const templates = useLoad(() => studio.templates(), []);
+  const matters = useLoad(() => api.matters(), []);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [mine, setMine] = useState(false);
@@ -54,9 +66,12 @@ export function DraftingStudio({ who }: { who: Identity }) {
     );
   }
 
+  // Matters a person can file a document under: those they may change (not viewers)
+  const fileable = (matters.data ?? []).filter((m) => m.my_role && m.my_role !== "viewer" && m.status !== "closed");
+
   return (
     <div className="studio">
-      <aside className="studio-rail" aria-label="Studio history">
+      <aside className="studio-rail" aria-label="Studio documents">
         <button
           className="btn btn-primary studio-new"
           onClick={() => {
@@ -84,7 +99,7 @@ export function DraftingStudio({ who }: { who: Identity }) {
             <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} /> Mine only
           </label>
         </form>
-        <p className="studio-rail-head">Firm history{history.data ? ` · ${history.data.length}` : ""}</p>
+        <p className="studio-rail-head">Documents you can see{history.data ? ` · ${history.data.length}` : ""}</p>
         {history.error && <ErrorNote>{history.error}</ErrorNote>}
         {history.data && history.data.length === 0 && (
           <p className="muted studio-rail-empty">{query ? "Nothing matches." : "No documents yet."}</p>
@@ -100,6 +115,7 @@ export function DraftingStudio({ who }: { who: Identity }) {
         {openId === null && live === null ? (
           <Composer
             templates={templates.data ?? []}
+            matters={fileable}
             loading={templates.loading}
             busy={writing}
             onWrite={(body, title) => follow((cb) => studio.generate(body, cb), title)}
@@ -110,6 +126,7 @@ export function DraftingStudio({ who }: { who: Identity }) {
             id={openId}
             live={live && (live.id === null || live.id === openId) ? live : null}
             who={who}
+            matters={fileable}
             rev={rev}
             busy={writing}
             onOpen={setOpenId}
@@ -130,6 +147,12 @@ function familyOf(id: string, docs: StudioDoc[] | null): string {
   return docs?.find((d) => d.id === id)?.family_id ?? id;
 }
 
+/** Where the document is kept and who sees it, in a few words. */
+function placeText(doc: StudioDoc): string {
+  if (doc.matter_title) return doc.matter_title;
+  return doc.shared ? "Shared" : "Only you";
+}
+
 function HistoryItem({ doc, on, onOpen }: { doc: StudioDoc; on: boolean; onOpen: () => void }) {
   return (
     <li>
@@ -143,6 +166,11 @@ function HistoryItem({ doc, on, onOpen }: { doc: StudioDoc; on: boolean; onOpen:
         <span className="studio-item-meta">
           {doc.created_by.name} · {when(doc.updated_at)}
         </span>
+        <span className="studio-item-meta studio-item-place">
+          {doc.matter_id ? "Matter: " : ""}
+          {doc.owner && !doc.matter_id && doc.owner.id !== doc.created_by.id ? `${doc.owner.name}'s · ` : ""}
+          {placeText(doc)}
+        </span>
       </button>
     </li>
   );
@@ -152,14 +180,19 @@ function HistoryItem({ doc, on, onOpen }: { doc: StudioDoc; on: boolean; onOpen:
 
 function Composer(props: {
   templates: StudioTemplate[];
+  matters: Matter[];
   loading: boolean;
   busy: boolean;
-  onWrite: (body: { template: string; title?: string; inputs: Record<string, string>; instructions: string }, title: string) => void;
+  onWrite: (
+    body: { template: string; title?: string; inputs: Record<string, string>; instructions: string; matter_id?: string | null },
+    title: string,
+  ) => void;
 }) {
   const [key, setKey] = useState<string | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [matterId, setMatterId] = useState("");
   const t = props.templates.find((x) => x.key === key) ?? null;
   const groups = useMemo(() => {
     const m = new Map<string, StudioTemplate[]>();
@@ -173,7 +206,8 @@ function Composer(props: {
         <h1 className="work-title">Drafting studio</h1>
         <p className="work-meta">
           Write a contract, legal notice, reply, affidavit, power of attorney, opinion or letter from your own facts. No
-          matter or documents needed; anything you leave out becomes a [placeholder] to fill in.
+          matter or documents needed; anything you leave out becomes a [placeholder] to fill in. Every document is a
+          first draft for a lawyer to review.
         </p>
         {props.loading && <p className="muted">Loading document types…</p>}
         {groups.map(([category, list]) => (
@@ -208,7 +242,10 @@ function Composer(props: {
     e.preventDefault();
     if (!ready || props.busy) return;
     const inputs = Object.fromEntries(Object.entries(values).filter(([, v]) => v.trim()));
-    props.onWrite({ template: t.key, title: title.trim() || undefined, inputs, instructions }, title.trim() || t.name);
+    props.onWrite(
+      { template: t.key, title: title.trim() || undefined, inputs, instructions, matter_id: matterId || null },
+      title.trim() || t.name,
+    );
   };
 
   return (
@@ -221,6 +258,20 @@ function Composer(props: {
       <label className="field">
         <span>Title (optional)</span>
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t.name} maxLength={300} />
+      </label>
+      <label className="field">
+        <span>Keep it in</span>
+        <select value={matterId} onChange={(e) => setMatterId(e.target.value)}>
+          <option value="">My documents (only me, until I share it)</option>
+          {props.matters.map((m) => (
+            <option key={m.id} value={m.id}>
+              Matter: {m.title}
+            </option>
+          ))}
+        </select>
+        <small className="muted">
+          {matterId ? "Everyone on the matter can see it; viewers can only read it." : "You can share it with colleagues later."}
+        </small>
       </label>
       <div className="studio-fields">
         {t.fields.map((f) => (
@@ -274,10 +325,14 @@ function Composer(props: {
 
 // ---------------------------------------------------------------- document view
 
+type Side = "none" | "clauses" | "history" | "sharing";
+type Clash = { message: string; theirs: StudioDetail; showing: boolean };
+
 function DocView(props: {
   id: string | null;
   live: Live | null;
   who: Identity;
+  matters: Matter[];
   rev: number;
   busy: boolean;
   onOpen: (id: string) => void;
@@ -288,13 +343,17 @@ function DocView(props: {
   const doc = useLoad(props.id ? () => studio.document(props.id!) : null, [props.id, props.rev]);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [base, setBase] = useState(1); // the saved version the edit started from
+  const [clash, setClash] = useState<Clash | null>(null);
+  const [side, setSide] = useState<Side>("none");
   const [change, setChange] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
   const d: StudioDetail | null = doc.data && doc.data.id === props.id ? doc.data : null;
   const streaming = !!props.live && !props.live.error;
   const text = streaming || (props.live && !d) ? props.live!.text : (d?.content ?? "");
-  const mayChange = !!d && (d.created_by.id === props.who.user_id || ["partner", "admin"].includes(props.who.role));
+  const mayEdit = !!d && d.can_edit;
 
   const act = async (fn: () => Promise<unknown>, done?: string) => {
     setSaving(true);
@@ -309,152 +368,462 @@ function DocView(props: {
     }
   };
 
+  const startEditing = () => {
+    if (!d) return;
+    setDraft(d.content);
+    setBase(d.edit_version);
+    setClash(null);
+    setEditing(true);
+  };
+
+  /** Save the edits on top of `base`; if someone saved since, offer keep mine / take theirs / view theirs. */
+  const save = async (force: boolean) => {
+    if (!d) return;
+    setSaving(true);
+    setMsg(null);
+    try {
+      await studio.update(d.id, { content: draft, base_version: base, force });
+      setEditing(false);
+      setClash(null);
+      setMsg(force ? "Saved on top of the other version. Both are kept in the edit history." : "Saved.");
+      props.onChanged();
+    } catch (err) {
+      if (isEditConflict(err)) {
+        try {
+          setClash({ message: errorText(err), theirs: await studio.document(d.id), showing: false });
+        } catch (again) {
+          setMsg(errorText(again));
+        }
+      } else setMsg(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** Put text at the cursor in the editor (clause library). */
+  const insert = (t: string): boolean => {
+    const el = editor.current;
+    if (!editing || !el) return false;
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? start;
+    const piece = (start > 0 && draft[start - 1] !== "\n" ? "\n" : "") + t + "\n";
+    setDraft(draft.slice(0, start) + piece + draft.slice(end));
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + piece.length, start + piece.length);
+    });
+    return true;
+  };
+
+  const toggle = (s: Side) => setSide((cur) => (cur === s ? "none" : s));
+
   return (
-    <div className="studio-pad studio-doc">
-      <div className="studio-doc-head">
-        <div className="studio-doc-titles">
-          {d && mayChange && !streaming ? (
-            <input
-              className="studio-title-input"
-              defaultValue={d.title}
-              key={d.id + d.title}
-              aria-label="Document title"
-              onBlur={(e) => {
-                const v = e.target.value.trim();
-                if (v && v !== d.title) void act(() => studio.update(d.id, { title: v }).then(props.onChanged));
-              }}
-            />
-          ) : (
-            <h1 className="work-title">{d?.title ?? props.live?.title ?? "Document"}</h1>
-          )}
-          <p className="work-meta">
-            {d ? (
-              <>
-                {d.template_name} · {d.created_by.name} · {when(d.created_at)}
-              </>
+    <div className={`studio-pad studio-doc ${side !== "none" && d ? "studio-doc-split" : ""}`}>
+      <div className="studio-doc-body">
+        <div className="studio-doc-head">
+          <div className="studio-doc-titles">
+            {d && mayEdit && !streaming ? (
+              <input
+                className="studio-title-input"
+                defaultValue={d.title}
+                key={d.id + d.title}
+                aria-label="Document title"
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v && v !== d.title) void act(() => studio.update(d.id, { title: v }).then(props.onChanged));
+                }}
+              />
             ) : (
-              "Starting…"
+              <h1 className="work-title">{d?.title ?? props.live?.title ?? "Document"}</h1>
             )}
-          </p>
-        </div>
-        <div className="studio-doc-actions">
-          {d && !streaming && d.content.trim() && (
-            <button className="btn" onClick={() => void act(() => studio.exportWord(d.id))} disabled={saving}>
-              Download Word
-            </button>
-          )}
-          {d && mayChange && !streaming && (
-            <>
-              {editing ? (
+            <p className="work-meta">
+              {d ? (
                 <>
-                  <button
-                    className="btn btn-primary"
-                    disabled={saving || draft === d.content}
-                    onClick={() =>
-                      void act(
-                        () =>
-                          studio.update(d.id, { content: draft }).then(() => {
-                            setEditing(false);
-                            props.onChanged();
-                          }),
-                        "Saved.",
-                      )
-                    }
-                  >
-                    Save edits
-                  </button>
-                  <button className="btn btn-quiet" onClick={() => setEditing(false)}>
-                    Cancel
-                  </button>
+                  {d.template_name} · {d.created_by.name} · {when(d.created_at)} · {d.matter_title ? `Matter: ${d.matter_title}` : d.shared ? "Shared" : "Only you"}
+                  {d.edited_by && d.edited_at && (
+                    <>
+                      {" "}
+                      · last edited by {d.edited_by.name} {when(d.edited_at)}
+                    </>
+                  )}
                 </>
               ) : (
-                <button
-                  className="btn"
-                  onClick={() => {
-                    setDraft(d.content);
-                    setEditing(true);
-                  }}
-                >
-                  Edit text
-                </button>
+                "Starting…"
               )}
+            </p>
+          </div>
+          <div className="studio-doc-actions">
+            {d && !streaming && d.content.trim() && (
+              <button className="btn" onClick={() => void act(() => studio.exportWord(d.id))} disabled={saving}>
+                Download Word
+              </button>
+            )}
+            {d && mayEdit && !streaming && (
+              <>
+                {editing ? (
+                  <>
+                    <button className="btn btn-primary" disabled={saving || draft === d.content || !!clash} onClick={() => void save(false)}>
+                      Save edits
+                    </button>
+                    <button
+                      className="btn btn-quiet"
+                      onClick={() => {
+                        setEditing(false);
+                        setClash(null);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn" onClick={startEditing}>
+                    Edit text
+                  </button>
+                )}
+              </>
+            )}
+            {d && !streaming && (
+              <>
+                <button className={`btn btn-quiet ${side === "clauses" ? "is-on" : ""}`} onClick={() => toggle("clauses")} aria-expanded={side === "clauses"}>
+                  Clauses and playbooks
+                </button>
+                <button className={`btn btn-quiet ${side === "history" ? "is-on" : ""}`} onClick={() => toggle("history")} aria-expanded={side === "history"}>
+                  Edit history
+                </button>
+                <button className={`btn btn-quiet ${side === "sharing" ? "is-on" : ""}`} onClick={() => toggle("sharing")} aria-expanded={side === "sharing"}>
+                  Who can see it
+                </button>
+              </>
+            )}
+            {d && d.can_manage && !streaming && (
               <button
                 className="btn btn-quiet btn-danger-text"
                 disabled={saving}
                 onClick={() => {
-                  if (window.confirm(`Delete "${d.title}" and all its versions from the firm history?`))
-                    void act(() => studio.remove(d.id).then(props.onDeleted));
+                  if (window.confirm(`Delete "${d.title}" and all its versions?`)) void act(() => studio.remove(d.id).then(props.onDeleted));
                 }}
               >
                 Delete
               </button>
-            </>
-          )}
+            )}
+          </div>
         </div>
+
+        {msg && <p className="note">{msg}</p>}
+        {clash && d && (
+          <div className="studio-clash" role="alert">
+            <p>{clash.message}</p>
+            <div className="row">
+              <button className="btn btn-primary btn-small" disabled={saving} onClick={() => void save(true)}>
+                Keep mine
+              </button>
+              <button
+                className="btn btn-small"
+                disabled={saving}
+                onClick={() => {
+                  setEditing(false);
+                  setClash(null);
+                  setMsg("Your changes were dropped; this is their version.");
+                  props.onChanged();
+                }}
+              >
+                Take theirs
+              </button>
+              <button className="btn btn-quiet btn-small" onClick={() => setClash({ ...clash, showing: !clash.showing })} aria-expanded={clash.showing}>
+                {clash.showing ? "Hide theirs" : "View theirs"}
+              </button>
+            </div>
+            {clash.showing && (
+              <div className="studio-theirs">
+                <p className="muted">
+                  Saved by {clash.theirs.edited_by?.name ?? clash.theirs.created_by.name}
+                  {clash.theirs.edited_at ? ` ${when(clash.theirs.edited_at)}` : ""}. Your text stays in the editor below.
+                </p>
+                <Preview text={clash.theirs.content} streaming={false} />
+              </div>
+            )}
+          </div>
+        )}
+        {doc.error && !props.live && <ErrorNote>{doc.error}</ErrorNote>}
+        {props.live?.notice && <p className="note">{props.live.notice}</p>}
+        {props.live?.error && <ErrorNote>Writing stopped: {props.live.error}</ErrorNote>}
+        {d?.status === "failed" && !props.live && d.error && <ErrorNote>{d.error}</ErrorNote>}
+        {d?.status === "complete" && !props.live && d.error && <p className="note studio-warn">{d.error}</p>}
+        {d && !d.can_edit && !streaming && <p className="muted">You can read this document but not change it.</p>}
+
+        {d && d.revisions.length > 1 && (
+          <div className="studio-versions" aria-label="Versions">
+            {d.revisions.map((r, i) => (
+              <button
+                key={r.id}
+                className={`btn btn-small ${r.id === d.id ? "is-on" : ""}`}
+                title={r.instructions || "First version"}
+                onClick={() => props.onOpen(r.id)}
+              >
+                v{i + 1}
+                {r.status !== "complete" && ` · ${STATUS_TEXT[r.status]}`}
+              </button>
+            ))}
+            {d.parent_id && d.instructions && <span className="muted studio-change">Change asked: {d.instructions}</span>}
+          </div>
+        )}
+
+        {editing && d ? (
+          <textarea ref={editor} className="studio-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck aria-label="Document text" />
+        ) : text ? (
+          <Preview text={text} streaming={streaming} />
+        ) : streaming ? (
+          <p className="muted studio-waiting">{props.live?.notice ?? "Waiting for the model…"}</p>
+        ) : doc.loading ? (
+          <p className="muted">Loading…</p>
+        ) : (
+          <Empty title="No text">This version has no text.</Empty>
+        )}
+
+        {d && d.status === "complete" && mayEdit && !streaming && !editing && (
+          <form
+            className="studio-revise"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!change.trim() || props.busy) return;
+              props.onRevise(d.id, change.trim(), d.title);
+              setChange("");
+            }}
+          >
+            <label className="field">
+              <span>Ask for changes (writes a new version; this one is kept)</span>
+              <textarea
+                rows={2}
+                value={change}
+                onChange={(e) => setChange(e.target.value)}
+                placeholder="e.g. Add an arbitration clause with a sole arbitrator seated at Delhi; make the notice period 30 days"
+                maxLength={8000}
+              />
+            </label>
+            <button className="btn btn-primary" type="submit" disabled={!change.trim() || props.busy}>
+              Revise
+            </button>
+          </form>
+        )}
       </div>
 
-      {msg && <p className="note">{msg}</p>}
-      {doc.error && !props.live && <ErrorNote>{doc.error}</ErrorNote>}
-      {props.live?.notice && <p className="note">{props.live.notice}</p>}
-      {props.live?.error && <ErrorNote>Writing stopped: {props.live.error}</ErrorNote>}
-      {d?.status === "failed" && !props.live && d.error && <ErrorNote>{d.error}</ErrorNote>}
-      {d?.status === "complete" && !props.live && d.error && <p className="note studio-warn">{d.error}</p>}
-
-      {d && d.revisions.length > 1 && (
-        <div className="studio-versions" aria-label="Versions">
-          {d.revisions.map((r, i) => (
-            <button
-              key={r.id}
-              className={`btn btn-small ${r.id === d.id ? "is-on" : ""}`}
-              title={r.instructions || "First version"}
-              onClick={() => props.onOpen(r.id)}
-            >
-              v{i + 1}
-              {r.status !== "complete" && ` · ${STATUS_TEXT[r.status]}`}
-            </button>
-          ))}
-          {d.parent_id && d.instructions && <span className="muted studio-change">Change asked: {d.instructions}</span>}
-        </div>
-      )}
-
-      {editing && d ? (
-        <textarea className="studio-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck />
-      ) : text ? (
-        <Preview text={text} streaming={streaming} />
-      ) : streaming ? (
-        <p className="muted studio-waiting">{props.live?.notice ?? "Waiting for the model…"}</p>
-      ) : doc.loading ? (
-        <p className="muted">Loading…</p>
-      ) : (
-        <Empty title="No text">This version has no text.</Empty>
-      )}
-
-      {d && d.status === "complete" && !streaming && !editing && (
-        <form
-          className="studio-revise"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!change.trim() || props.busy) return;
-            props.onRevise(d.id, change.trim(), d.title);
-            setChange("");
-          }}
-        >
-          <label className="field">
-            <span>Ask for changes (writes a new version; this one is kept)</span>
-            <textarea
-              rows={2}
-              value={change}
-              onChange={(e) => setChange(e.target.value)}
-              placeholder="e.g. Add an arbitration clause with a sole arbitrator seated at Delhi; make the notice period 30 days"
-              maxLength={8000}
+      {d && side !== "none" && (
+        <aside className="studio-side" aria-label="Document tools">
+          {side === "clauses" && (
+            <>
+              {!editing && (
+                <p className="muted studio-side-hint">
+                  {mayEdit ? "Choose Edit text to insert clauses at the cursor. You can copy them now." : "You can copy clauses; this document is read only for you."}
+                </p>
+              )}
+              <ClausesPanel
+                who={props.who}
+                target={{ getText: () => (editing ? draft : d.content), studioDocumentId: d.id, label: d.title }}
+                onInsert={editing ? insert : null}
+              />
+            </>
+          )}
+          {side === "history" && (
+            <EditHistory
+              doc={d}
+              onRestored={() => {
+                setEditing(false);
+                props.onChanged();
+              }}
             />
-          </label>
-          <button className="btn btn-primary" type="submit" disabled={!change.trim() || props.busy}>
-            Revise
-          </button>
-        </form>
+          )}
+          {side === "sharing" && <Sharing doc={d} who={props.who} matters={props.matters} onChanged={props.onChanged} />}
+        </aside>
       )}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- edit history (every saved version)
+
+function EditHistory({ doc, onRestored }: { doc: StudioDetail; onRestored: () => void }) {
+  const saves = useLoad(() => studio.saves(doc.id), [doc.id, doc.edit_version]);
+  const [open, setOpen] = useState<StudioSaveDetail | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const view = async (n: number) => {
+    setErr(null);
+    if (open?.version_no === n) return setOpen(null);
+    try {
+      setOpen(await studio.save(doc.id, n));
+    } catch (x) {
+      setErr(errorText(x));
+    }
+  };
+  const restore = async (n: number) => {
+    setErr(null);
+    setBusy(true);
+    try {
+      await studio.restore(doc.id, n, doc.edit_version);
+      setOpen(null);
+      onRestored();
+    } catch (x) {
+      setErr(isEditConflict(x) ? `${errorText(x)} Reopen the document to see the latest text.` : errorText(x));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="studio-tool">
+      <h4>Edit history</h4>
+      <p className="muted studio-side-hint">Every save of this version's text is kept. Restoring saves it again as the newest version.</p>
+      {saves.error && <ErrorNote>{saves.error}</ErrorNote>}
+      {err && <ErrorNote>{err}</ErrorNote>}
+      <ol className="studio-saves">
+        {(saves.data ?? []).map((s) => (
+          <li key={s.version_no} className={s.current ? "is-current" : undefined}>
+            <div>
+              <strong>Version {s.version_no}</strong> · {s.note}
+              {s.current && <span className="chip chip-s-complete">Current</span>}
+            </div>
+            <div className="muted">
+              {s.saved_by.name} · {when(s.saved_at)} · {s.chars.toLocaleString("en-IN")} characters
+            </div>
+            <div className="row">
+              <button className="btn btn-quiet btn-small" onClick={() => void view(s.version_no)} aria-expanded={open?.version_no === s.version_no}>
+                {open?.version_no === s.version_no ? "Hide" : "View"}
+              </button>
+              {!s.current && doc.can_edit && (
+                <button className="btn btn-small" disabled={busy} onClick={() => void restore(s.version_no)}>
+                  Restore
+                </button>
+              )}
+            </div>
+            {open?.version_no === s.version_no && <Preview text={open.content} streaming={false} />}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- who can see it
+
+function Sharing(props: { doc: StudioDetail; who: Identity; matters: Matter[]; onChanged: () => void }) {
+  const d = props.doc;
+  const [rev, setRev] = useState(0);
+  const shares = useLoad(() => studio.shares(d.id), [d.id, rev]);
+  const users = useLoad(d.can_manage && !d.matter_id ? () => api.users() : null, [d.id, d.can_manage, d.matter_id]);
+  const [person, setPerson] = useState("");
+  const [access, setAccess] = useState<ShareAccess>("edit");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setErr(null);
+    setBusy(true);
+    try {
+      await fn();
+      setRev((r) => r + 1);
+      props.onChanged();
+    } catch (x) {
+      setErr(errorText(x));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const taken = new Set([d.owner?.id, ...(shares.data ?? []).map((s) => s.user.id)]);
+  const candidates = (users.data ?? []).filter((u) => !taken.has(u.id) && u.role !== "client");
+
+  return (
+    <section className="studio-tool">
+      <h4>Who can see it</h4>
+      {err && <ErrorNote>{err}</ErrorNote>}
+      {d.matter_id ? (
+        <p>
+          It is kept in the matter <strong>{d.matter_title}</strong>. Everyone on the matter can see it; viewers can only read it. People walled off from
+          the matter cannot see it.
+        </p>
+      ) : (
+        <>
+          <p>
+            Only {d.owner?.id === props.who.user_id ? "you" : (d.owner?.name ?? "its owner")}
+            {(shares.data ?? []).length > 0 ? " and the people below" : ""} can see it.
+          </p>
+          <ul className="studio-shares">
+            {(shares.data ?? []).map((s) => (
+              <li key={s.user.id}>
+                <span>{s.user.name}</span>
+                {d.can_manage ? (
+                  <select
+                    value={s.access}
+                    disabled={busy}
+                    aria-label={`What ${s.user.name} can do`}
+                    onChange={(e) => void act(() => studio.share(d.id, s.user.id, e.target.value as ShareAccess))}
+                  >
+                    <option value="edit">Can edit</option>
+                    <option value="view">Can read</option>
+                  </select>
+                ) : (
+                  <span className="muted">{s.access === "edit" ? "Can edit" : "Can read"}</span>
+                )}
+                {(d.can_manage || s.user.id === props.who.user_id) && (
+                  <button className="btn btn-quiet btn-small" disabled={busy} onClick={() => void act(() => studio.unshare(d.id, s.user.id))}>
+                    {s.user.id === props.who.user_id ? "Leave" : "Remove"}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {d.can_manage && (
+            <form
+              className="studio-share-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (person) void act(() => studio.share(d.id, person, access).then(() => setPerson("")));
+              }}
+            >
+              <select value={person} onChange={(e) => setPerson(e.target.value)} aria-label="Colleague">
+                <option value="">Share with…</option>
+                {candidates.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+              <select value={access} onChange={(e) => setAccess(e.target.value as ShareAccess)} aria-label="What they can do">
+                <option value="edit">Can edit</option>
+                <option value="view">Can read</option>
+              </select>
+              <button className="btn btn-small" disabled={!person || busy}>
+                Share
+              </button>
+            </form>
+          )}
+        </>
+      )}
+      {d.can_manage && (
+        <label className="field studio-move">
+          <span>Keep it in</span>
+          <select
+            value={d.matter_id ?? ""}
+            disabled={busy}
+            onChange={(e) => {
+              const target = e.target.value || null;
+              const warn = target
+                ? "Move this document and all its versions into the matter? Everyone on the matter will see it, and the people it is shared with lose access unless they are on the matter."
+                : "Take this document out of its matter? Only you will see it until you share it.";
+              if (window.confirm(warn)) void act(() => studio.update(d.id, { matter_id: target }));
+            }}
+          >
+            <option value="">My documents (not in a matter)</option>
+            {d.matter_id && !props.matters.some((m) => m.id === d.matter_id) && <option value={d.matter_id}>Matter: {d.matter_title}</option>}
+            {props.matters.map((m) => (
+              <option key={m.id} value={m.id}>
+                Matter: {m.title}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </section>
   );
 }
 

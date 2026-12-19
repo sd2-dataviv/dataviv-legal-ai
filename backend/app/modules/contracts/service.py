@@ -9,7 +9,9 @@ they are changed on the contract, not on the deadline.
 
 import re
 import uuid
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal, cast
 
 from sqlalchemy import Select, func, or_, select
@@ -19,6 +21,7 @@ from app.core import audit
 from app.core.config import get_settings
 from app.core.errors import Conflict, Forbidden, NotFound, Unprocessable
 from app.core.models import Job, User
+from app.core.notify import notify
 from app.core.permissions import (
     EDIT_ROLES,
     MANAGER_ROLES,
@@ -27,42 +30,53 @@ from app.core.permissions import (
     register_role,
     register_roles,
     require_matter_access,
+    require_matter_open,
     require_register_access,
     user_matter_role,
 )
 from app.core.security import Principal
+from app.core.storage import get_storage
+from app.modules.contracts import lifecycle
 from app.modules.contracts.calendar import build_ics
 from app.modules.contracts.dates import State, contract_state, today
-from app.modules.contracts.models import Contract, ContractShare, Deadline, DeadlineScan
+from app.modules.contracts.models import Contract, ContractEvent, ContractShare, Deadline, DeadlineScan
 from app.modules.contracts.schemas import (
     Access,
+    BulkScanOut,
     ContractCreate,
     ContractDetail,
     ContractOut,
     ContractPatch,
+    ContractType,
     DeadlineCreate,
     DeadlineOut,
     DeadlinePatch,
+    EndIn,
+    EventKind,
+    EventOut,
     Evidence,
     Kind,
     NoticeUnit,
     Person,
     Renewal,
+    RenewIn,
     ScanIn,
     ScanJob,
     ScanProblem,
     ScanStatus,
     ShareIn,
     ShareOut,
+    Stage,
     Status,
     Summary,
     Urgency,
 )
 from app.modules.contracts.summary import build_summary
-from app.modules.contracts.sync import REMIND_DAYS, needed_notice, sync_contract_deadlines
+from app.modules.contracts.sync import REMIND_DAYS, ends_on, needed_notice, sync_contract_deadlines
+from app.modules.drafts.models import Draft
 from app.modules.matters.models import EthicalWall, Matter
 from app.modules.review.xlsx import build_xlsx
-from app.modules.vault.models import Chunk, Document
+from app.modules.vault.models import Chunk, Document, DocumentVersion
 
 JOB_KIND = "deadline_scan"
 ACTIVE = ("queued", "running")
@@ -92,21 +106,29 @@ async def _roles(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None) ->
     return await register_roles(db, p)
 
 
-async def _shared(db: AsyncSession, p: Principal, roles: dict[uuid.UUID, str]) -> set[uuid.UUID]:
-    """Contracts shared with the caller on matters they do not otherwise see (and are not walled from)."""
+async def shares_for(
+    db: AsyncSession, p: Principal, roles: dict[uuid.UUID, str]
+) -> dict[uuid.UUID, ContractShare]:
+    """Contracts shared with the caller, still in date, on matters they do not otherwise see (and are not
+    walled from)."""
     rows = (
-        await db.execute(
-            select(ContractShare.contract_id, ContractShare.matter_id).where(
-                ContractShare.user_id == p.user_id
+        await db.scalars(
+            select(ContractShare).where(
+                ContractShare.user_id == p.user_id,
+                or_(ContractShare.expires_on.is_(None), ContractShare.expires_on >= today()),
             )
         )
     ).all()
     if not rows:
-        return set()
+        return {}
     walled = set(
         (await db.scalars(select(EthicalWall.matter_id).where(EthicalWall.user_id == p.user_id))).all()
     )
-    return {cid for cid, mid in rows if mid not in roles and mid not in walled}
+    return {s.contract_id: s for s in rows if s.matter_id not in roles and s.matter_id not in walled}
+
+
+async def _shared(db: AsyncSession, p: Principal, roles: dict[uuid.UUID, str]) -> set[uuid.UUID]:
+    return set(await shares_for(db, p, roles))
 
 
 async def _is_shared(db: AsyncSession, p: Principal, c: Contract) -> bool:
@@ -122,6 +144,7 @@ async def _edit_matter(db: AsyncSession, p: Principal, matter_id: uuid.UUID) -> 
         )
     if role not in EDIT_ROLES:
         raise Forbidden("Viewers on this matter can read contracts and deadlines, but not change them")
+    await require_matter_open(db, matter_id)
 
 
 async def _contract(
@@ -186,41 +209,57 @@ async def _matter_document(db: AsyncSession, matter_id: uuid.UUID, document_id: 
 # --------------------------------------------------------------------------- output
 
 
-def _state(c: Contract) -> State:
+def _state(c: Contract, stage: str | None = None) -> State:
     return contract_state(
-        c.expiry_date, c.renewal, c.terminated_on, today(), get_settings().contract_expiring_days
+        c.expiry_date,
+        c.renewal,
+        c.terminated_on,
+        today(),
+        get_settings().contract_expiring_days,
+        stage or c.stage,
     )
 
 
 async def _contracts_out(
-    db: AsyncSession, roles: dict[uuid.UUID, str], stmt: Select[Any]
+    db: AsyncSession,
+    roles: dict[uuid.UUID, str],
+    stmt: Select[Any],
+    shares: dict[uuid.UUID, ContractShare] | None = None,
 ) -> list[ContractOut]:
-    rows: list[tuple[Contract, str, str | None]] = [(r[0], r[1], r[2]) for r in await db.execute(stmt)]
-    names = await _names(db, {c.confirmed_by for c, _, _ in rows})
+    rows: list[tuple[Contract, str, str | None, str]] = [
+        (r[0], r[1], r[2], r[3]) for r in await db.execute(stmt)
+    ]
+    shares = shares or {}
+    stage = await lifecycle.stages(db, [c for c, _, _, _ in rows])
+    names = await _names(db, {x for c, _, _, _ in rows for x in (c.confirmed_by, c.owner_id)})
     cited = {
         uuid.UUID(e["chunk_id"])
-        for c, _, _ in rows
+        for c, _, _, _ in rows
         for e in (c.evidence or {}).values()
         if e and e.get("chunk_id")
     }
     # Passages are replaced when a document is uploaded again: only link to those that still exist
     live = set((await db.scalars(select(Chunk.id).where(Chunk.id.in_(cited)))).all()) if cited else set()
+    now = today()
     out = []
-    for c, matter_title, document_title in rows:
+    for c, matter_title, document_title, client in rows:
         role = roles.get(c.matter_id)
         opens = _opens_documents(role)
+        share = shares.get(c.id) if role is None else None
+        file_ok = opens or bool(share and share.can_open_document)
         evidence = {}
         for k, e in (c.evidence or {}).items():
             item = Evidence.model_validate(e)
             if item.chunk_id not in live or not opens:
                 item.chunk_id = None
             evidence[k] = item
+        end = ends_on(c)
         out.append(
             ContractOut(
                 id=c.id,
                 matter_id=c.matter_id,
                 matter_title=matter_title,
-                document_id=c.document_id if document_title and opens else None,
+                document_id=c.document_id if document_title and file_ok else None,
                 document_title=document_title,
                 title=c.title,
                 parties=c.parties,
@@ -231,17 +270,30 @@ async def _contracts_out(
                 renewal=cast(Renewal | None, c.renewal),
                 notice_count=c.notice_count,
                 notice_unit=cast(NoticeUnit | None, c.notice_unit),
-                notice_deadline=None if c.terminated_on else needed_notice(c),
+                notice_deadline=needed_notice(c),
                 terminated_on=c.terminated_on,
                 notes=c.notes,
-                state=_state(c),
-                days_left=(c.expiry_date - today()).days if c.expiry_date else None,
+                state=_state(c, stage[c.id]),
+                stage=cast(Stage, stage[c.id]),
+                draft_id=c.draft_id if opens else None,
+                contract_type=cast(ContractType | None, c.contract_type),
+                owner=_person(c.owner_id, names),
+                department=c.department,
+                counterparty=c.counterparty,
+                client=client,
+                amount=c.amount,
+                currency=c.currency,
+                signed_on=c.signed_on,
+                ends_on=end,
+                days_left=(end - now).days if end else None,
                 evidence=evidence,
                 confirmed_by=_person(c.confirmed_by, names),
                 confirmed_at=c.confirmed_at,
                 updated_at=c.updated_at,
                 can_edit=role in EDIT_ROLES,
                 access=_access(role),
+                shared_until=share.expires_on if share else None,
+                can_open_document=file_ok and document_title is not None,
             )
         )
     return out
@@ -250,7 +302,7 @@ async def _contracts_out(
 def _contract_query() -> Select[Any]:
     return cast(
         "Select[Any]",
-        select(Contract, Matter.title, Document.title)
+        select(Contract, Matter.title, Document.title, Matter.client_name)
         .join(Matter, Matter.id == Contract.matter_id)
         .outerjoin(Document, (Document.id == Contract.document_id) & Document.deleted_at.is_(None))
         .where(Contract.deleted_at.is_(None)),
@@ -324,45 +376,163 @@ async def _deadlines_out(
 # --------------------------------------------------------------------------- contracts
 
 
+@dataclass(frozen=True)
+class ContractFilter:
+    """What the Contracts list and its saved views can filter on (gap C16). Empty = everything."""
+
+    state: State | None = None
+    q: str | None = None
+    stage: Stage | None = None
+    contract_type: ContractType | None = None
+    owner_id: uuid.UUID | None = None
+    mine: bool = False  # looked after by me
+    client: str | None = None
+    department: str | None = None
+    ends_from: date | None = None
+    ends_to: date | None = None
+    shared: bool = False  # only those shared with me
+    min_amount: Decimal | None = None
+    max_amount: Decimal | None = None
+    unchecked: bool = False  # terms read by the model and not checked by a person
+    ending: bool = (
+        False  # ending soon, or past an automatic renewal: what the "end soon" tile counts (gap B9)
+    )
+
+
+def _keep(c: ContractOut, f: ContractFilter, me: uuid.UUID) -> bool:
+    if f.state and c.state != f.state:
+        return False
+    if f.ending and c.state not in ("expiring", "check_renewal"):
+        return False
+    if f.stage and c.stage != f.stage:
+        return False
+    if f.ends_from and (c.ends_on is None or c.ends_on < f.ends_from):
+        return False
+    if f.ends_to and (c.ends_on is None or c.ends_on > f.ends_to):
+        return False
+    if f.shared and c.access != "shared":
+        return False
+    if f.mine and (c.owner is None or c.owner.id != me):
+        return False
+    return not (f.unchecked and c.confirmed_by is not None)
+
+
 async def list_contracts(
-    db: AsyncSession, p: Principal, matter_id: uuid.UUID | None, state: State | None, q: str | None
+    db: AsyncSession,
+    p: Principal,
+    matter_id: uuid.UUID | None,
+    state: State | None = None,
+    q: str | None = None,
+    f: ContractFilter | None = None,
 ) -> list[ContractOut]:
     """Soonest end first; contracts without an end date last."""
+    f = replace(f or ContractFilter(), state=state or (f.state if f else None), q=q or (f.q if f else None))
     roles = await _roles(db, p, matter_id)
-    shared = await _shared(db, p, roles) if matter_id is None else set()
-    if not roles and not shared:
+    shares = await shares_for(db, p, roles) if matter_id is None else {}
+    if f.shared:
+        roles = {}
+    if not roles and not shares:
         return []
     stmt = _contract_query().where(
-        or_(Contract.matter_id.in_(list(roles)), Contract.id.in_(list(shared)))
-        if shared
+        or_(Contract.matter_id.in_(list(roles)), Contract.id.in_(list(shares)))
+        if shares
         else Contract.matter_id.in_(list(roles))
     )
-    if q and q.strip():
+    if f.q and f.q.strip():
         stmt = stmt.where(
             or_(
                 *(
-                    col.icontains(q.strip(), autoescape=True)
-                    for col in (Contract.title, Contract.parties, Contract.notes, Matter.title)
+                    col.icontains(f.q.strip(), autoescape=True)
+                    for col in (
+                        Contract.title,
+                        Contract.parties,
+                        Contract.counterparty,
+                        Contract.notes,
+                        Matter.title,
+                        Matter.client_name,
+                    )
                 )
             )
         )
+    if f.contract_type:
+        stmt = stmt.where(Contract.contract_type == f.contract_type)
+    if f.owner_id:
+        stmt = stmt.where(Contract.owner_id == f.owner_id)
+    if f.client and f.client.strip():
+        stmt = stmt.where(Matter.client_name.icontains(f.client.strip(), autoescape=True))
+    if f.department and f.department.strip():
+        stmt = stmt.where(Contract.department.icontains(f.department.strip(), autoescape=True))
+    if f.min_amount is not None:
+        stmt = stmt.where(Contract.amount >= f.min_amount)
+    if f.max_amount is not None:
+        stmt = stmt.where(Contract.amount <= f.max_amount)
     out = await _contracts_out(
-        db, roles, stmt.order_by(Contract.expiry_date.asc().nulls_last(), Contract.title)
+        db, roles, stmt.order_by(Contract.expiry_date.asc().nulls_last(), Contract.title), shares
     )
-    return [c for c in out if state is None or c.state == state]
+    return [c for c in out if _keep(c, f, p.user_id)]
+
+
+async def _events_out(db: AsyncSession, c: Contract) -> list[EventOut]:
+    rows = (
+        await db.scalars(
+            select(ContractEvent).where(ContractEvent.contract_id == c.id).order_by(ContractEvent.created_at)
+        )
+    ).all()
+    names = await _names(db, {e.by_user for e in rows})
+    return [
+        EventOut(
+            kind=cast(EventKind, e.kind),
+            on_date=e.on_date,
+            detail=e.detail or {},
+            by=_person(e.by_user, names),
+            created_at=e.created_at,
+        )
+        for e in rows
+    ]
 
 
 async def contract_detail(db: AsyncSession, p: Principal, contract_id: uuid.UUID) -> ContractDetail:
     c = await _contract(db, p, contract_id)
     role = await register_role(db, p, c.matter_id)
     roles = {c.matter_id: role} if role else {}
-    [out] = await _contracts_out(db, roles, _contract_query().where(Contract.id == c.id))
+    shares = {} if role else await shares_for(db, p, {})
+    [out] = await _contracts_out(db, roles, _contract_query().where(Contract.id == c.id), shares)
     rows = await _deadlines_out(db, roles, Deadline.contract_id == c.id, shared=set() if role else {c.id})
     if role in (None, REGISTER_ADMIN):  # read from outside the matter: on the record
         await audit.record(
             db, p, "contract.read_outside_matter", "contract", c.id, c.matter_id, {"as": out.access}
         )
-    return ContractDetail(**out.model_dump(), deadlines=rows, shares=await _shares_out(db, roles, c))
+    return ContractDetail(
+        **out.model_dump(),
+        deadlines=rows,
+        shares=await _shares_out(db, roles, c),
+        events=await _events_out(db, c),
+    )
+
+
+async def contract_document(db: AsyncSession, p: Principal, contract_id: uuid.UUID) -> tuple[bytes, str, str]:
+    """The contract's document, for the matter team and for those it was shared with, document included
+    (gap C17). Every opening from outside the matter is on the record."""
+    detail = await contract_detail(db, p, contract_id)
+    if detail.document_id is None or not detail.can_open_document:
+        raise NotFound("There is no document you can open for this contract")
+    doc = await db.get(Document, detail.document_id)
+    version = (
+        await db.get(DocumentVersion, doc.current_version_id) if doc and doc.current_version_id else None
+    )
+    if doc is None or version is None:
+        raise NotFound("There is no document you can open for this contract")
+    if detail.access != "edit" and detail.access != "read":
+        await audit.record(
+            db,
+            p,
+            "contract.document_outside_matter",
+            "document",
+            doc.id,
+            doc.matter_id,
+            {"contract": detail.id},
+        )
+    return get_storage().read(version.storage_key), version.mime, version.original_filename
 
 
 async def summary_docx(db: AsyncSession, p: Principal, contract_id: uuid.UUID) -> tuple[bytes, str]:
@@ -391,6 +561,7 @@ async def _shares_out(db: AsyncSession, roles: dict[uuid.UUID, str], c: Contract
         )
     ).all()
     names = await _names(db, {s.shared_by for s, _, _ in rows})
+    now = today()
     return [
         ShareOut(
             user=Person(id=s.user_id, name=name),
@@ -398,48 +569,109 @@ async def _shares_out(db: AsyncSession, roles: dict[uuid.UUID, str], c: Contract
             note=s.note,
             shared_by=Person(id=s.shared_by, name=names.get(s.shared_by, "Unknown user")),
             created_at=s.created_at,
+            expires_on=s.expires_on,
+            can_open_document=s.can_open_document,
+            expired=s.expires_on is not None and s.expires_on < now,
         )
         for s, name, email in rows
     ]
 
 
-async def share_contract(
-    db: AsyncSession, p: Principal, contract_id: uuid.UUID, body: ShareIn
-) -> ContractDetail:
-    """Let one colleague off the matter read this contract and its deadlines (not the matter or its documents)."""
-    c = await _contract(db, p, contract_id, edit=True)
-    if await matter_role(db, p, c.matter_id) not in MANAGER_ROLES:
-        raise Forbidden("Only the matter lead or a partner on the matter can share a contract")
-    user = await db.get(User, body.user_id)
+async def _share_problem(db: AsyncSession, c: Contract, user: User | None) -> str | None:
     if user is None or not user.is_active:
-        raise Unprocessable("Choose an active person in your firm")
+        return "Choose active people in your firm"
     if user.role == "client":
-        raise Unprocessable("Contracts are not shared with client users")
+        return "Contracts are not shared with client users. Use a guest link on the draft instead"
     walled = await db.scalar(
         select(EthicalWall.id).where(EthicalWall.user_id == user.id, EthicalWall.matter_id == c.matter_id)
     )
     if walled:
-        raise Unprocessable(f"{user.name} is walled off this matter")
+        return f"{user.name} is walled off this matter"
     if await user_matter_role(db, user.id, c.matter_id):
-        raise Conflict(f"{user.name} is on the matter and already sees this contract")
-    if await db.scalar(
-        select(ContractShare.id).where(ContractShare.contract_id == c.id, ContractShare.user_id == user.id)
-    ):
-        raise Conflict(f"Already shared with {user.name}")
+        return f"{user.name} is on the matter and already sees this contract"
+    return None
+
+
+async def share_contract(
+    db: AsyncSession, p: Principal, contract_id: uuid.UUID, body: ShareIn
+) -> ContractDetail:
+    """Let colleagues off the matter read this contract and its deadlines, until a date if one is given, and
+    open its document if allowed. Not the matter or its other documents. Sharing again with someone already
+    on the list changes their note, end date and document access."""
+    c = await _contract(db, p, contract_id, edit=True)
+    if await matter_role(db, p, c.matter_id) not in MANAGER_ROLES:
+        raise Forbidden("Only the matter lead or a partner on the matter can share a contract")
+    if body.expires_on is not None and body.expires_on < today():
+        raise Unprocessable("The end date of a share cannot be in the past")
+    users = {u.id: u for u in (await db.scalars(select(User).where(User.id.in_(body.user_ids)))).all()}
+    problems = [x for uid in body.user_ids if (x := await _share_problem(db, c, users.get(uid)))]
+    if problems:
+        raise Unprocessable("; ".join(dict.fromkeys(problems)))
+    existing = {
+        s.user_id: s
+        for s in (
+            await db.scalars(
+                select(ContractShare).where(
+                    ContractShare.contract_id == c.id, ContractShare.user_id.in_(body.user_ids)
+                )
+            )
+        ).all()
+    }
     note = (body.note or "").strip() or None
-    db.add(
-        ContractShare(
-            firm_id=p.firm_id,
-            contract_id=c.id,
-            matter_id=c.matter_id,
-            user_id=user.id,
-            note=note,
-            shared_by=p.user_id,
-        )
-    )
+    added: list[uuid.UUID] = []
+    for uid in body.user_ids:
+        share = existing.get(uid)
+        if share is None:
+            db.add(
+                ContractShare(
+                    firm_id=p.firm_id,
+                    contract_id=c.id,
+                    matter_id=c.matter_id,
+                    user_id=uid,
+                    note=note,
+                    shared_by=p.user_id,
+                    expires_on=body.expires_on,
+                    can_open_document=body.can_open_document,
+                )
+            )
+            added.append(uid)
+        else:
+            share.note = note or share.note
+            share.expires_on, share.can_open_document = body.expires_on, body.can_open_document
     await db.flush()
-    await audit.record(db, p, "contract.share", "contract", c.id, c.matter_id, {"with": str(user.id)})
+    await audit.record(
+        db,
+        p,
+        "contract.share",
+        "contract",
+        c.id,
+        c.matter_id,
+        {
+            "with": [str(u) for u in body.user_ids],
+            "until": body.expires_on,
+            "document": body.can_open_document,
+        },
+    )
+    if added:
+        await _tell_shared(db, p, c, added, note)
     return await contract_detail(db, p, c.id)
+
+
+async def _tell_shared(
+    db: AsyncSession, p: Principal, c: Contract, user_ids: list[uuid.UUID], note: str | None
+) -> None:
+    """Tell the people a contract was shared with, in the app and by e-mail (gap C5)."""
+    me = await db.get(User, p.user_id)
+    who = me.name if me else "A colleague"
+    await notify(
+        db,
+        p.firm_id,
+        user_ids,
+        "contract.shared",
+        f"{who} shared the contract “{c.title}” with you",
+        note,
+        f"/contracts/{c.id}",
+    )
 
 
 async def unshare_contract(
@@ -466,6 +698,9 @@ def _check(c: Contract) -> None:
         raise Unprocessable("Give the notice period as a number and a unit (days or months)")
     if c.effective_date and c.expiry_date and c.expiry_date < c.effective_date:
         raise Unprocessable("The contract cannot end before it starts")
+    if c.amount is not None:
+        c.amount = Decimal(c.amount).quantize(Decimal("0.01"))
+        c.currency = c.currency or "INR"
 
 
 def _apply(c: Contract, fields: dict[str, Any]) -> list[str]:
@@ -486,6 +721,25 @@ def _apply(c: Contract, fields: dict[str, Any]) -> list[str]:
     return changed
 
 
+async def _check_owner(db: AsyncSession, owner_id: uuid.UUID | None) -> None:
+    if owner_id is None:
+        return
+    user = await db.get(User, owner_id)
+    if user is None or not user.is_active or user.role == "client":
+        raise Unprocessable("A contract's owner must be an active person in the firm")
+
+
+async def _check_draft(db: AsyncSession, matter_id: uuid.UUID, draft_id: uuid.UUID) -> Draft:
+    draft = await db.get(Draft, draft_id)
+    if draft is None or draft.matter_id != matter_id:
+        raise NotFound("That draft is not in this matter")
+    if await db.scalar(
+        select(Contract.id).where(Contract.draft_id == draft_id, Contract.deleted_at.is_(None))
+    ):
+        raise Conflict("That draft is already on the contract register")
+    return draft
+
+
 async def create_contract(
     db: AsyncSession, p: Principal, matter_id: uuid.UUID, body: ContractCreate
 ) -> ContractDetail:
@@ -496,23 +750,31 @@ async def create_contract(
             select(Contract.id).where(Contract.document_id == body.document_id, Contract.deleted_at.is_(None))
         ):
             raise Conflict("That document is already in the contract register")
+    if body.draft_id is not None:
+        await _check_draft(db, matter_id, body.draft_id)
+    await _check_owner(db, body.owner_id)
     now = datetime.now(UTC)
     c = Contract(
         firm_id=p.firm_id,
         matter_id=matter_id,
         document_id=body.document_id,
+        draft_id=body.draft_id,
         title=body.title.strip() or "Contract",
+        stage="drafting" if body.draft_id is not None and body.stage == "signed" else body.stage,
         evidence={},
         confirmed_by=p.user_id,  # typed in by a person
         confirmed_at=now,
         created_by=p.user_id,
         updated_at=now,
     )
-    _apply(c, body.model_dump(exclude={"title", "document_id"}, exclude_none=True))
+    _apply(c, body.model_dump(exclude={"title", "document_id", "draft_id", "stage"}, exclude_none=True))
+    if c.owner_id is None:
+        c.owner_id = p.user_id
     _check(c)
     db.add(c)
     await db.flush()
     await sync_contract_deadlines(db, c, p.user_id)
+    await lifecycle.record(db, c, "registered", p.user_id, stage=c.stage)
     await audit.record(
         db, p, "contract.create", "contract", c.id, matter_id, {"title": c.title, "expiry": c.expiry_date}
     )
@@ -526,13 +788,31 @@ async def patch_contract(
     fields = body.model_dump(exclude_unset=True)
     if "title" in fields and not (fields["title"] or "").strip():
         raise Unprocessable("A contract needs a title")
+    if fields.get("owner_id"):
+        await _check_owner(db, fields["owner_id"])
+    stage = fields.pop("stage", None)
+    if stage is not None and stage != c.stage:
+        if c.draft_id is not None and stage != "signed":
+            raise Conflict("This contract follows its draft: its stage changes as the draft moves on")
     before = {k: getattr(c, k) for k in fields}
+    was = (c.stage, c.terminated_on)
     changed = _apply(c, fields)
+    if stage is not None and stage != c.stage:
+        c.stage = stage
+        changed.append("stage")
+        if stage == "signed" and c.signed_on is None:
+            c.signed_on = today()
     _check(c)
     if changed:
         c.updated_at = datetime.now(UTC)
         await db.flush()
         await sync_contract_deadlines(db, c, p.user_id)
+        if "stage" in changed:
+            kind = "signed" if c.stage == "signed" else "stage"
+            await lifecycle.record(db, c, kind, p.user_id, c.signed_on if kind == "signed" else None,
+                                   stage=c.stage, was=was[0])  # fmt: skip
+        if c.terminated_on is not None and c.terminated_on != was[1]:
+            await lifecycle.record(db, c, "terminated", p.user_id, c.terminated_on, was=was[1])
         dates = {
             k: [before[k], getattr(c, k)]
             for k in changed
@@ -541,6 +821,66 @@ async def patch_contract(
         await audit.record(
             db, p, "contract.update", "contract", c.id, c.matter_id, {"fields": changed, "changes": dates}
         )
+    return await contract_detail(db, p, contract_id)
+
+
+async def _close_term(db: AsyncSession, p: Principal, c: Contract) -> None:
+    """The person who renewed or ended a contract dealt with the open dates of the term that is over."""
+    stamp = datetime.now(UTC)
+    for d in (
+        await db.scalars(
+            select(Deadline).where(
+                Deadline.contract_id == c.id, Deadline.source == "contract", Deadline.status == "open"
+            )
+        )
+    ).all():
+        d.status, d.closed_by, d.closed_at, d.updated_at = "done", p.user_id, stamp, stamp
+
+
+async def renew_contract(
+    db: AsyncSession, p: Principal, contract_id: uuid.UUID, body: RenewIn
+) -> ContractDetail:
+    """Record a renewal: a new end date. The old term's dates are closed by you and kept; new ones open."""
+    c = await _contract(db, p, contract_id, edit=True)
+    if c.stage != "signed":
+        raise Conflict("Only a signed contract can be renewed")
+    if c.terminated_on is not None:
+        raise Conflict("A terminated contract cannot be renewed. Remove the termination first")
+    old = c.expiry_date
+    if old is not None and body.expiry_date <= old:
+        raise Unprocessable("The new end date must be after the current one")
+    await _close_term(db, p, c)
+    _apply(c, {"expiry_date": body.expiry_date})
+    _check(c)
+    c.updated_at = datetime.now(UTC)
+    await db.flush()
+    await sync_contract_deadlines(db, c, p.user_id)
+    note = (body.note or "").strip() or None
+    await lifecycle.record(db, c, "renewed", p.user_id, None, was=old, until=body.expiry_date, note=note)
+    await audit.record(
+        db, p, "contract.renew", "contract", c.id, c.matter_id, {"from": old, "to": body.expiry_date}
+    )
+    return await contract_detail(db, p, contract_id)
+
+
+async def end_contract(db: AsyncSession, p: Principal, contract_id: uuid.UUID, body: EndIn) -> ContractDetail:
+    """Terminate, now or from a later day. Until then it stays live, and its end is a deadline (gap B3)."""
+    c = await _contract(db, p, contract_id, edit=True)
+    if c.stage != "signed":
+        raise Conflict("Only a signed contract can be terminated. Delete a draft contract instead")
+    if c.effective_date and body.terminated_on < c.effective_date:
+        raise Unprocessable("A contract cannot end before it starts")
+    was = c.terminated_on
+    if body.terminated_on <= today():
+        await _close_term(db, p, c)
+    c.terminated_on, c.updated_at = body.terminated_on, datetime.now(UTC)
+    await db.flush()
+    await sync_contract_deadlines(db, c, p.user_id)
+    note = (body.note or "").strip() or None
+    await lifecycle.record(db, c, "terminated", p.user_id, body.terminated_on, was=was, note=note)
+    await audit.record(
+        db, p, "contract.terminate", "contract", c.id, c.matter_id, {"from": was, "to": body.terminated_on}
+    )
     return await contract_detail(db, p, contract_id)
 
 
@@ -584,13 +924,31 @@ async def list_deadlines(
     overdue: bool = False,
     to_check: bool = False,
     mine: bool = False,
+    kind: Kind | None = None,
+    assigned_to: uuid.UUID | None = None,
+    due_from: date | None = None,
+    due_to: date | None = None,
+    contracts_only: bool = False,
+    shared_only: bool = False,
 ) -> list[DeadlineOut]:
     """Earliest first. `within_days` keeps overdue ones: they have not stopped mattering."""
     roles = await _roles(db, p, matter_id)
     shared = await _shared(db, p, roles) if matter_id is None else set()
+    if shared_only:
+        roles = {}
     if not roles and not shared:
         return []
     where: list[Any] = []
+    if kind is not None:
+        where.append(Deadline.kind == kind)
+    if assigned_to is not None:
+        where.append(Deadline.assigned_to == assigned_to)
+    if due_from is not None:
+        where.append(Deadline.due_date >= due_from)
+    if due_to is not None:
+        where.append(Deadline.due_date <= due_to)
+    if contracts_only:
+        where.append(Deadline.contract_id.is_not(None))
     if status != "all":
         where.append(Deadline.status == status)
     if within_days is not None:
@@ -629,6 +987,7 @@ async def summary(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None) -
             )
         )
     ).all()
+    stage = await lifecycle.stages(db, contracts)
     return Summary(
         today=now,
         overdue=counts[0],
@@ -637,7 +996,10 @@ async def summary(db: AsyncSession, p: Principal, matter_id: uuid.UUID | None) -
         to_check=counts[3],
         mine=counts[4],
         contracts=len(contracts),
-        contracts_expiring=sum(1 for c in contracts if _state(c) in ("expiring", "check_renewal")),
+        contracts_expiring=sum(
+            1 for c in contracts if _state(c, stage[c.id]) in ("expiring", "check_renewal")
+        ),
+        contracts_pending=sum(1 for c in contracts if stage[c.id] != "signed"),
     )
 
 
@@ -837,6 +1199,55 @@ async def start_scan(db: AsyncSession, p: Principal, matter_id: uuid.UUID, body:
     return await scan_status(db, p, matter_id)
 
 
+async def bulk_scan(db: AsyncSession, p: Principal) -> BulkScanOut:
+    """Read every unread document in every matter you can change, in one go (gap C10). Matters already being
+    read are left alone."""
+    roles = await register_roles(db, p)
+    out = BulkScanOut(matters=0, documents=0, busy=0)
+    for matter_id, role in roles.items():
+        if role not in EDIT_ROLES:
+            continue
+        last = await _last_job(db, matter_id)
+        if last is not None and last.status in ACTIVE:
+            out.busy += 1
+            continue
+        docs = list(
+            (
+                await db.scalars(
+                    _unread().where(Document.matter_id == matter_id).order_by(Document.created_at)
+                )
+            ).all()
+        )
+        if not docs:
+            continue
+        db.add(
+            Job(
+                firm_id=p.firm_id,
+                matter_id=matter_id,
+                kind=JOB_KIND,
+                status="queued",
+                total=len(docs),
+                done=0,
+                created_by=p.user_id,
+                current_step=f"Waiting to read {len(docs)} document(s)",
+                payload={"document_ids": [str(d) for d in docs], "as_contracts": None, "failed": []},
+            )
+        )
+        out.matters += 1
+        out.documents += len(docs)
+    await db.flush()
+    await audit.record(
+        db,
+        p,
+        "deadline.scan_all",
+        "firm",
+        p.firm_id,
+        None,
+        {"matters": out.matters, "documents": out.documents},
+    )
+    return out
+
+
 # --------------------------------------------------------------------------- exports
 
 
@@ -865,6 +1276,12 @@ async def export_register(db: AsyncSession, p: Principal, matter_id: uuid.UUID |
         [
             "Contract",
             "Matter",
+            "Client",
+            "Type",
+            "Stage",
+            "Owner",
+            "Department",
+            "Counterparty",
             "Parties",
             "Status",
             "Starts",
@@ -873,6 +1290,8 @@ async def export_register(db: AsyncSession, p: Principal, matter_id: uuid.UUID |
             "Notice",
             "Give notice by",
             "Value",
+            "Amount",
+            "Currency",
             "Checked by",
             "To check",
             "Notes",
@@ -885,14 +1304,22 @@ async def export_register(db: AsyncSession, p: Principal, matter_id: uuid.UUID |
             [
                 c.title,
                 c.matter_title,
+                c.client,
+                (c.contract_type or "").upper() if c.contract_type == "nda" else (c.contract_type or ""),
+                c.stage.replace("_", " "),
+                c.owner.name if c.owner else "",
+                c.department or "",
+                c.counterparty or "",
                 c.parties or "",
                 c.state.replace("_", " "),
                 _day(c.effective_date),
-                _day(c.expiry_date),
+                _day(c.ends_on),
                 RENEWAL_LABEL.get(c.renewal or "", ""),
                 f"{c.notice_count} {c.notice_unit}" if c.notice_count else "",
                 _day(c.notice_deadline),
                 c.value or "",
+                f"{c.amount:.2f}" if c.amount is not None else "",
+                c.currency or "",
                 c.confirmed_by.name if c.confirmed_by else "NOT CHECKED",
                 "; ".join(doubts),
                 c.notes or "",
@@ -938,7 +1365,11 @@ async def export_register(db: AsyncSession, p: Principal, matter_id: uuid.UUID |
     )
     return build_xlsx(
         [
-            ("Contracts", sheet1, [34, 30, 36, 14, 13, 13, 14, 12, 14, 24, 18, 40, 40]),
+            (
+                "Contracts",
+                sheet1,
+                [34, 30, 24, 12, 16, 18, 16, 28, 36, 14, 13, 13, 14, 12, 14, 24, 14, 9, 18, 40, 40],
+            ),
             ("Deadlines", sheet2, [13, 44, 14, 30, 12, 18, 18, 30, 7, 60]),
         ]
     )

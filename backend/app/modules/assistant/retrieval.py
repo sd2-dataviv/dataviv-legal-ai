@@ -5,11 +5,15 @@ question ("What is the notice period for termination?") still matches clauses th
 of its words; ranked by PostgreSQL's cover density. When semantic search is on (Step 1c, ADR-019)
 that ranking is fused with a meaning-based ranking from the vector store. Summarise: the chosen
 documents' passages in reading order, round-robin across documents, until the context budget is used.
+
+The Assistant's own Summarise reads a whole document instead (gap B14): `summary_parts` cuts every passage, in
+reading order, into parts that each fit the context budget, up to DATAVIV_ASSISTANT_SUMMARY_MAX_PARTS, and says
+how much of each document that covers.
 """
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -188,3 +192,135 @@ async def retrieve(
     ranked = hybrid.fuse([keyword_ids, semantic_ids], s.search_rrf_k)
     ordered = [by_id[cid] for cid, _ in ranked]
     return _sources(ordered, s.assistant_context_chars, s.assistant_chunk_chars, s.assistant_top_k), terms
+
+
+# --------------------------------------------------------------------------- whole-document summaries (gap B14)
+
+_ALL_IN_ORDER_SQL = text(
+    """
+    SELECT c.id, c.document_id, d.title, c.section_path, c.page_from, c.page_to, c.text
+      FROM chunks c
+      JOIN documents d ON d.id = c.document_id AND d.deleted_at IS NULL
+     WHERE c.matter_id = :matter_id
+       AND (CAST(:doc_ids AS uuid[]) IS NULL OR c.document_id = ANY(:doc_ids))
+     ORDER BY d.created_at, c.document_id, c.ordinal
+     LIMIT :limit
+    """
+).bindparams(_DOC_IDS)
+
+
+@dataclass
+class Coverage:
+    """How much of one document a summary read."""
+
+    document_id: uuid.UUID
+    title: str
+    passages: int = 0
+    read: int = 0
+    last_page: int = 0
+    read_to_page: int = 0
+
+    @property
+    def complete(self) -> bool:
+        return self.read >= self.passages
+
+    def public(self) -> dict[str, object]:
+        return {
+            "document_id": str(self.document_id),
+            "title": self.title,
+            "passages": self.passages,
+            "read": self.read,
+            "pages": self.last_page,
+            "read_to_page": self.read_to_page,
+        }
+
+
+@dataclass
+class SummaryPlan:
+    parts: list[list[Source]] = field(default_factory=list)
+    documents: list[Coverage] = field(default_factory=list)
+
+    @property
+    def sources(self) -> list[Source]:
+        return [s for part in self.parts for s in part]
+
+    @property
+    def complete(self) -> bool:
+        return all(d.complete for d in self.documents)
+
+    def note(self) -> str | None:
+        """A plain statement of what was not read, or None when everything was."""
+        partly = [d for d in self.documents if not d.complete]
+        if not partly:
+            return None
+        bits = []
+        for d in partly:
+            if d.read == 0:
+                bits.append(f"{d.title} was not read")
+            else:
+                pages = f"pages 1 to {d.read_to_page} of {d.last_page}" if d.last_page > 1 else "the start"
+                bits.append(f"{d.title}: {pages} ({d.read} of {d.passages} passages)")
+        return (
+            "Note: this summary does not cover everything. "
+            + "; ".join(bits)
+            + ". The rest was not read, so ask about the later parts separately or choose fewer documents."
+        )
+
+
+async def summary_parts(
+    db: AsyncSession, matter_id: uuid.UUID, document_ids: list[uuid.UUID] | None
+) -> SummaryPlan:
+    """Every passage of the chosen documents (or the matter's), in reading order, cut into parts that each fit
+    the context budget, at most assistant_summary_max_parts of them. Keys run S1..Sn across all parts."""
+    s = get_settings()
+    budget, per_chunk, max_parts = (
+        s.assistant_context_chars,
+        s.assistant_chunk_chars,
+        max(1, s.assistant_summary_max_parts),
+    )
+    rows = (
+        await db.execute(
+            _ALL_IN_ORDER_SQL, {"matter_id": matter_id, "doc_ids": document_ids or None, "limit": 20_000}
+        )
+    ).all()
+    plan = SummaryPlan()
+    docs: dict[uuid.UUID, Coverage] = {}
+    for r in rows:
+        cov = docs.get(r[1])
+        if cov is None:
+            cov = docs[r[1]] = Coverage(r[1], str(r[2]))
+            plan.documents.append(cov)
+        cov.passages += 1
+        cov.last_page = max(cov.last_page, int(r[5]))
+    part: list[Source] = []
+    used = 0
+    n = 0
+    for r in rows:
+        body = str(r[6])
+        if len(body) > per_chunk:
+            body = body[:per_chunk].rsplit(" ", 1)[0] + " …"
+        if part and used + len(body) > budget:
+            plan.parts.append(part)
+            part, used = [], 0
+            if len(plan.parts) >= max_parts:
+                break
+        n += 1
+        used += len(body)
+        part.append(
+            Source(
+                key=f"S{n}",
+                chunk_id=r[0],
+                document_id=r[1],
+                document_title=str(r[2]),
+                section_path=r[3],
+                page_from=int(r[4]),
+                page_to=int(r[5]),
+                text=body,
+            )
+        )
+        cov = docs[r[1]]
+        cov.read += 1
+        cov.read_to_page = max(cov.read_to_page, int(r[5]))
+    if part and len(plan.parts) < max_parts:
+        plan.parts.append(part)
+    return plan

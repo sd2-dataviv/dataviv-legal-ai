@@ -26,56 +26,88 @@ REMIND_DAYS = {
 
 
 def needed_notice(c: Contract) -> date | None:
-    """Last day to give notice. A contract that says it does not renew needs none; not known = it might."""
-    return None if c.renewal == "none" else notice_deadline(c.expiry_date, c.notice_count, c.notice_unit)
+    """Last day to give notice. A contract that says it does not renew needs none; not known = it might.
+    A contract already terminated needs none either: it ends on its termination date whatever happens."""
+    if c.renewal == "none" or c.terminated_on is not None:
+        return None
+    return notice_deadline(c.expiry_date, c.notice_count, c.notice_unit)
+
+
+def ends_on(c: Contract) -> date | None:
+    """The day it really ends: the day a person terminated it from, or else its end date."""
+    return c.terminated_on if c.terminated_on is not None else c.expiry_date
+
+
+def _wanted(c: Contract, now: date) -> dict[str, date | None]:
+    """The two dates a contract keeps as deadlines, or None where there is nothing left to be reminded of."""
+    none: dict[str, date | None] = {"expiry": None, "renewal_notice": None}
+    if c.deleted_at is not None or c.stage != "signed":
+        return none  # unsigned: its dates are not binding yet
+    if c.terminated_on is not None and c.terminated_on <= now:
+        return none  # terminated: over
+    end = ends_on(c)
+    if end is None or end < now:
+        return none  # ended: its state says so; no reminder can help now
+    # Still running. A notice date already gone stays due: it shows as overdue (an auto-renewal is near; gap B4)
+    return {"expiry": end, "renewal_notice": needed_notice(c)}
 
 
 async def sync_contract_deadlines(db: AsyncSession, c: Contract, user_id: uuid.UUID) -> None:
-    rows = {
-        d.kind: d
-        for d in (
+    """Keep the contract's open deadlines on its dates. A deadline someone closed is never reopened or moved:
+    a new date (a renewal) gets a new deadline, so the record of who did what before stays (gap B1)."""
+    rows = list(
+        (
             await db.scalars(
-                select(Deadline).where(Deadline.contract_id == c.id, Deadline.source == "contract")
+                select(Deadline)
+                .where(Deadline.contract_id == c.id, Deadline.source == "contract")
+                .order_by(Deadline.created_at)
             )
         ).all()
-    }
-    over = c.deleted_at is not None or c.terminated_on is not None
-    wanted = {"expiry": None if over else c.expiry_date, "renewal_notice": None if over else needed_notice(c)}
+    )
     now, stamp = today(), datetime.now(UTC)
-    for kind, due in wanted.items():
-        row = rows.get(kind)
+    for kind, due in _wanted(c, now).items():
+        mine = [r for r in rows if r.kind == kind]
+        row = next((r for r in mine if r.status == "open"), None)
         if due is None:
-            if row is not None and row.status == "open":
+            if row is not None:
                 row.status, row.closed_by, row.closed_at = "dismissed", None, stamp
+                row.updated_at = stamp
             continue
         if row is None:
-            if due < now:
-                continue  # an old contract: its state says expired, there is nothing left to be reminded of
-            row = Deadline(
-                firm_id=c.firm_id,
-                matter_id=c.matter_id,
-                contract_id=c.id,
-                source="contract",
-                kind=kind,
-                due_date=due,
-                status="open",
-                remind_days=REMIND_DAYS[kind],
-                created_by=user_id,
-            )
-            db.add(row)
-        elif (
-            row.due_date != due
-        ):  # renewed or corrected: a new date is a new deadline, even if the old was done
+            same = [r for r in mine if r.due_date == due]
+            if any(r.closed_by is not None for r in same):
+                continue  # a person already marked this very date done or dismissed it
+            row = next((r for r in reversed(same) if r.closed_by is None), None)
+            if row is not None:  # closed by the system, e.g. a termination entered by mistake was removed
+                row.status, row.closed_at = "open", None
+            else:
+                row = Deadline(
+                    firm_id=c.firm_id,
+                    matter_id=c.matter_id,
+                    contract_id=c.id,
+                    source="contract",
+                    kind=kind,
+                    due_date=due,
+                    status="open",
+                    remind_days=REMIND_DAYS[kind],
+                    created_by=user_id,
+                )
+                db.add(row)
+        elif row.due_date != due:  # corrected before anyone acted on it: move it
             row.due_date = due
-            row.status, row.closed_by = "open" if due >= now else "dismissed", None
-            row.closed_at = None if due >= now else stamp
-        elif row.status == "dismissed" and row.closed_by is None and due >= now:
-            row.status, row.closed_at = "open", None  # e.g. a termination entered by mistake was removed
-        row.title = (f"{c.title} ends" if kind == "expiry" else f"Last day to give notice: {c.title}")[:300]
+        early = kind == "expiry" and c.terminated_on is not None and due == c.terminated_on
+        if kind == "expiry":
+            row.title = (f"{c.title} ends (terminated)" if early else f"{c.title} ends")[:300]
+        else:
+            row.title = f"Last day to give notice: {c.title}"[:300]
         row.document_id = c.document_id
         row.confirmed_by, row.confirmed_at = c.confirmed_by, c.confirmed_at
         row.updated_at = stamp
-        await _copy_evidence(db, c, row)
+        if early:  # a date a person typed: the quote behind the end date says something else
+            row.quote = row.chunk_id = row.page_from = row.page_to = row.flag = None
+            row.verified = None
+        else:
+            await _copy_evidence(db, c, row)
     await db.flush()
 
 

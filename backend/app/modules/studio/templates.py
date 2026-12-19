@@ -256,6 +256,98 @@ TEMPLATES: tuple[Template, ...] = (
             JURISDICTION,
         ),
     ),
+    # Gap C7: more contract types. Starting points for a lawyer to review, like every studio draft.
+    Template(
+        "msa",
+        CONTRACTS,
+        "Master services agreement",
+        "Framework terms for repeated services, with work orders or statements of work under it.",
+        "a master services agreement under which the parties sign statements of work. Cover: parties and "
+        "recitals, definitions, structure (the MSA governs every statement of work; order of precedence), "
+        "how a statement of work is agreed and changed (change control), service levels and service credits, "
+        "acceptance of deliverables, fees, invoicing, GST and TDS, payment terms and late payment, the "
+        "customer's obligations, personnel and subcontracting, term of the MSA and of each statement of work, "
+        "termination for convenience and for breach with a cure period, transition assistance on exit, "
+        "confidentiality, intellectual property in deliverables and in pre-existing material, data protection "
+        "under the Digital Personal Data Protection Act, 2023, information security, warranties, indemnities "
+        "(third-party IP claims, breach of law, data breaches), limitation of liability with carve-outs, "
+        "insurance, force majeure, non-solicitation, independent contractor, assignment, notices, governing "
+        "law and arbitration under the Arbitration and Conciliation Act, 1996. Add a schedule with a template "
+        "statement of work. " + _EXECUTION,
+        (
+            _party("provider", "Service provider"),
+            _party("customer", "Customer"),
+            Field(
+                "services",
+                "Kind of services",
+                "e.g. IT support, software development, facility management",
+                True,
+                long=True,
+            ),
+            Field("commercials", "Fees and payment", "Rate card or fixed fees, payment days, GST"),
+            Field("service_levels", "Service levels", "Availability, response times, service credits"),
+            Field("term", "Term", "Start date and duration of the MSA"),
+            Field("acting_for", "We act for", "Provider or customer: the draft leans towards that side"),
+            JURISDICTION,
+            DISPUTES,
+        ),
+    ),
+    Template(
+        "supply_agreement",
+        CONTRACTS,
+        "Supply agreement",
+        "Supply of goods on purchase orders, with delivery, quality and payment terms.",
+        "a supply agreement for goods. Cover: parties and recitals, definitions, the goods and specifications "
+        "(a schedule), purchase orders and their acceptance, forecasts and minimum quantities if any, price, "
+        "GST, invoicing and payment terms, delivery terms (place, dates, Incoterms if relevant), packing and "
+        "labelling, passing of risk and title (expressly, rather than leaving it to the Sale of Goods Act, "
+        "1930), inspection, acceptance and rejection, warranty and its period, remedies for defective goods "
+        "(repair, replacement, refund), liquidated damages for delay as a genuine pre-estimate under Section 74 "
+        "of the Indian Contract Act, 1872, product recall, compliance with law including the Legal Metrology "
+        "Act, 2009 for packaged goods where it applies, indemnities, limitation of liability, insurance, force "
+        "majeure, term and termination, consequences of termination, confidentiality, intellectual property and "
+        "trade marks, assignment, notices, governing law and dispute resolution. " + _EXECUTION,
+        (
+            _party("supplier", "Supplier"),
+            _party("buyer", "Buyer"),
+            Field("goods", "Goods", "Products, specifications, quantities", True, long=True),
+            Field("price", "Price and payment", "Price per unit, GST, payment days, price revisions"),
+            Field("delivery", "Delivery", "Where, when, who pays freight and insurance"),
+            Field("warranty", "Warranty", "e.g. 12 months from delivery; replacement or refund"),
+            Field("term", "Term", "Start date and duration"),
+            Field("acting_for", "We act for", "Supplier or buyer: the draft leans towards that side"),
+            JURISDICTION,
+            DISPUTES,
+        ),
+    ),
+    Template(
+        "software_licence",
+        CONTRACTS,
+        "Software licence agreement",
+        "Licence to use software, installed or as a service (SaaS), with support.",
+        "a software licence agreement (or a SaaS subscription agreement if the facts say the software is "
+        "hosted). Cover: parties and recitals, definitions, grant of licence (non-exclusive, non-transferable, "
+        "scope, users, affiliates, territory, term), restrictions (no reverse engineering except as the "
+        "Copyright Act, 1957 allows, no sublicensing), delivery or access, implementation and acceptance if any, "
+        "fees, GST and withholding tax, invoicing and payment, support and maintenance with service levels, "
+        "updates, ownership of the software and of the licensee's data, data protection under the Digital "
+        "Personal Data Protection Act, 2023 and information security, confidentiality, warranties (performance "
+        "against documentation, no malicious code), IP infringement indemnity, limitation of liability with "
+        "carve-outs, source code escrow where the software is critical, term, renewal, suspension, termination "
+        "and the return of data on exit, audit of use, export control where relevant, assignment, notices, "
+        "governing law and dispute resolution. " + _EXECUTION,
+        (
+            _party("licensor", "Licensor"),
+            _party("licensee", "Licensee"),
+            Field("software", "Software", "Name, modules, installed or hosted (SaaS)", True, long=True),
+            Field("scope", "Licence scope", "Users, sites, affiliates, term (perpetual or subscription)"),
+            Field("fees", "Fees", "Licence or subscription fee, support fee, payment days, GST"),
+            Field("support", "Support and service levels", "Availability, response times, updates"),
+            Field("acting_for", "We act for", "Licensor or licensee: the draft leans towards that side"),
+            JURISDICTION,
+            DISPUTES,
+        ),
+    ),
     Template(
         "notice_recovery",
         NOTICES,

@@ -46,6 +46,29 @@ class CheckIn(BaseModel):
     side: str = Field(default="client", max_length=60, description="Whom we act for, e.g. buyer or lessee")
 
 
+class TextCheckIn(CheckIn):
+    """Check any text against a playbook: a studio document, a contract, pasted wording (gap C8)."""
+
+    text: str = Field(
+        min_length=1, max_length=400_000, description="The text to check, e.g. the editor's content"
+    )
+    studio_document_id: uuid.UUID | None = Field(
+        default=None, description="The studio document the text comes from; checked for access and audited"
+    )
+    label: str | None = Field(
+        default=None, max_length=200, description="What was checked, for the audit trail"
+    )
+
+
+class PlaybookBrief(BaseModel):
+    id: uuid.UUID
+    name: str
+    contract_type: str
+    description: str | None
+    clauses: int
+    version: int
+
+
 class CheckRow(BaseModel):
     key: str
     title: str
@@ -60,7 +83,8 @@ class CheckRow(BaseModel):
 
 
 class CheckOut(BaseModel):
-    draft_id: uuid.UUID
+    draft_id: uuid.UUID | None = Field(default=None, description="Set when a matter draft was checked")
+    studio_document_id: uuid.UUID | None = None
     playbook_id: uuid.UUID
     playbook_name: str
     playbook_version: int

@@ -50,6 +50,7 @@ export function MatterRail(props: {
                 {m.forum ? `, ${m.forum}` : ""}
               </span>
               <span className="matter-tags">
+                {m.status === "closed" && <span className="tag tag-closed">Closed</span>}
                 {m.my_role && <span className="tag">{m.my_role}</span>}
                 {m.cnr && <code className="id">{m.cnr}</code>}
               </span>

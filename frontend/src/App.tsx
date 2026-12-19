@@ -2,17 +2,19 @@ import { useEffect, useState } from "react";
 import { api, currentToken, setIdentity, type Identity } from "./api";
 import { useInterval, useLoad } from "./hooks";
 import { MatterRail } from "./components/MatterRail";
-import { Workspace } from "./components/Workspace";
+import { Workspace, type OpenRequest } from "./components/Workspace";
+import { NotificationBell } from "./components/NotificationBell";
 import { Inspector, type Selection } from "./components/Inspector";
 import { DraftingStudio } from "./components/DraftingStudio";
 import { ContractsBoard } from "./components/ContractsBoard";
 import { Overview } from "./components/Insights";
+import { AdminPanel } from "./components/AdminPanel";
 import { contractsApi } from "./contracts-api";
 import { SignIn } from "./components/SignIn";
 import { UserMenu, roleName } from "./components/UserMenu";
 import { rememberSignedIn, signOut, type SignedInUser } from "./platformAuth";
 
-type View = "matters" | "dates" | "studio" | "firm";
+type View = "matters" | "dates" | "studio" | "firm" | "admin";
 
 function stored(key: string): string | null {
   try {
@@ -42,9 +44,36 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
   const [mattersRev, setMattersRev] = useState(0);
   const [view, setView] = useState<View>(() => {
     const v = stored("dv.view");
-    return v === "studio" || v === "dates" || v === "firm" ? v : "matters";
+    return v === "studio" || v === "dates" || v === "firm" || v === "admin" ? v : "matters";
   });
   const [datesRev, setDatesRev] = useState(0);
+  const [openReq, setOpenReq] = useState<OpenRequest | null>(null);
+  const [openContract, setOpenContract] = useState<{ id: string; n: number } | null>(null);
+
+  // Links from notifications and e-mails: #/matters/<id>/drafts|workflows|agents/<id> opens that place.
+  useEffect(() => {
+    const route = () => {
+      const c = /^#\/contracts\/([0-9a-f-]{36})$/i.exec(window.location.hash);
+      if (c) {
+        setView("dates");
+        setSelection(null);
+        setOpenContract({ id: c[1], n: Date.now() });
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        return;
+      }
+      const m = /^#\/matters\/([0-9a-f-]{36})\/(drafts|workflows|agents)\/([0-9a-f-]{36})$/i.exec(window.location.hash);
+      if (!m) return;
+      const tab = m[2] as OpenRequest["tab"];
+      setView("matters");
+      setSelection(null);
+      setMatterId(m[1]);
+      setOpenReq({ tab, draftId: tab === "drafts" ? m[3] : null, n: Date.now() });
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    };
+    route();
+    window.addEventListener("hashchange", route);
+    return () => window.removeEventListener("hashchange", route);
+  }, []);
 
   const list = identities.data ?? [];
   const current: Identity | null = platform
@@ -113,9 +142,15 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
                 Firm overview
               </button>
             )}
+            {current.role === "admin" && (
+              <button className={view === "admin" ? "is-on" : ""} aria-current={view === "admin" ? "page" : undefined} onClick={() => setView("admin")}>
+                Admin
+              </button>
+            )}
           </nav>
         )}
         <div className="who">
+          {current && <NotificationBell key={current.user_id} who={current.user_id} />}
           {current && (
             <UserMenu
               current={current}
@@ -182,6 +217,18 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
             </>
           )}
         </div>
+      ) : view === "admin" && current.role === "admin" ? (
+        <div className="dates-shell" key={current.user_id}>
+          <main className="work">
+            <div className="work-head ct-page-head">
+              <h1 className="work-title">Admin</h1>
+              <p className="work-meta">People, matters and walls, the audit log, and how this server is set up</p>
+            </div>
+            <div className="work-body">
+              <AdminPanel who={current} />
+            </div>
+          </main>
+        </div>
       ) : view === "firm" && current.role === "admin" ? (
         <div className="dates-shell" key={current.user_id}>
           <main className="work">
@@ -208,7 +255,14 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
               </p>
             </div>
             <div className="work-body">
-              <ContractsBoard matterId={null} onInspect={setSelection} onChanged={() => setDatesRev((r) => r + 1)} />
+              <ContractsBoard
+                key={openContract?.n ?? 0}
+                matterId={null}
+                who={current}
+                openId={openContract?.id ?? null}
+                onInspect={setSelection}
+                onChanged={() => setDatesRev((r) => r + 1)}
+              />
             </div>
           </main>
           {selection && (
@@ -238,6 +292,7 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
             onInspect={setSelection}
             onClearMatter={() => setMatterId(null)}
             selection={selection}
+            open={openReq}
           />
           {/* The inspector only takes room when something is selected. */}
           {selection && (

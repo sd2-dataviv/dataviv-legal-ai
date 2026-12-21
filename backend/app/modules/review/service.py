@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import audit
 from app.core.errors import Conflict, Forbidden, NotFound, Unprocessable
 from app.core.models import Job, User
-from app.core.permissions import EDIT_ROLES, require_matter_access
+from app.core.permissions import EDIT_ROLES, matter_is_closed, require_matter_access
 from app.core.security import Principal
 from app.modules.review.models import ReviewCell, ReviewColumn, ReviewRow, ReviewTable
 from app.modules.review.normalise import normalise_value
@@ -328,7 +328,7 @@ async def detail(db: AsyncSession, p: Principal, table_id: uuid.UUID) -> TableDe
         created_by=cast(Person, person(table.created_by)),
         job=_job_out(job),
         my_matter_role=role,
-        can_edit=role in EDIT_ROLES,
+        can_edit=role in EDIT_ROLES and not await matter_is_closed(db, table.matter_id),
         column_list=[
             ColumnOut(
                 id=c.id,

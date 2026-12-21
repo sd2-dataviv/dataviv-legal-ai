@@ -35,7 +35,13 @@ from app.core import audit
 from app.core.errors import Conflict, Forbidden, NotFound, Unprocessable
 from app.core.models import AuditEvent, User
 from app.core.notify import notify
-from app.core.permissions import EDIT_ROLES, accessible_matter_ids, require_matter_access, user_matter_role
+from app.core.permissions import (
+    EDIT_ROLES,
+    accessible_matter_ids,
+    matter_is_closed,
+    require_matter_access,
+    user_matter_role,
+)
 from app.core.security import Principal
 from app.core.storage import get_storage
 from app.db.session import after_commit, after_rollback
@@ -662,6 +668,7 @@ async def detail(db: AsyncSession, p: Principal, draft_id: uuid.UUID) -> DraftDe
         | live_contributors,
     )
     pending = next((r for r in reviews if r.status == "pending"), None)
+    closed = await matter_is_closed(db, draft.matter_id)
     return DraftDetail(
         id=draft.id,
         matter_id=draft.matter_id,
@@ -680,7 +687,7 @@ async def detail(db: AsyncSession, p: Principal, draft_id: uuid.UUID) -> DraftDe
         created_by=names(draft.created_by),
         created_at=draft.created_at,
         my_matter_role=role,
-        can_edit=role in EDIT_ROLES and draft.status != "in_review",
+        can_edit=role in EDIT_ROLES and draft.status != "in_review" and not closed,
         versions=[_version_out(v, names) for v in versions],
         reviews=[approvals.review_out(r, review_people[r.id], names) for r in reviews],
         comments=[

@@ -291,6 +291,7 @@ export function App({ platform, signedIn }: { platform: boolean; signedIn: Signe
             onDatesChanged={() => setDatesRev((r) => r + 1)}
             onInspect={setSelection}
             onClearMatter={() => setMatterId(null)}
+            onMatterChanged={() => setMattersRev((r) => r + 1)}
             selection={selection}
             open={openReq}
           />

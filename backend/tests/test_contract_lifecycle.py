@@ -624,6 +624,41 @@ async def test_a_closed_matters_contracts_and_dates_cannot_change(
     assert (await client.patch(f"/v1/contracts/{c['id']}", json={"notes": "x"}, headers=h)).status_code == 200
 
 
+async def test_a_closed_matters_work_is_shown_read_only(
+    client: AsyncClient, world: World, new_matter: dict[str, Any]
+) -> None:
+    """C22 on screen: found in the browser, a closed matter's draft still offered editing (saving was refused)."""
+    mid = str(new_matter["id"])
+    h = world.partner_a.headers
+    c = await contract(client, h, mid, expiry_date=str(ahead(90)))
+    r = await client.post(
+        f"/v1/matters/{mid}/drafts", json={"title": "Letter", "kind": "other", "content": "Hello"}, headers=h
+    )
+    assert r.status_code == 201, r.text
+    draft = r.json()["id"]
+
+    async def editable() -> list[bool]:
+        page = (await client.get(f"/v1/contracts/{c['id']}", headers=h)).json()
+        listed = (await client.get("/v1/contracts", params={"matter_id": mid}, headers=h)).json()
+        dates = (await client.get("/v1/deadlines", params={"matter_id": mid}, headers=h)).json()
+        scan = (await client.get(f"/v1/matters/{mid}/deadline-scan", headers=h)).json()
+        d = (await client.get(f"/v1/drafts/{draft}", headers=h)).json()
+        assert dates, "the contract's dates are listed"
+        return [
+            page["can_edit"],
+            *(x["can_edit"] for x in listed),
+            *(x["can_edit"] for x in dates),
+            scan["can_edit"],
+            d["can_edit"],
+        ]
+
+    assert all(await editable())
+    assert (await client.post(f"/v1/matters/{mid}/close", json={}, headers=h)).status_code == 200
+    assert not any(await editable())
+    assert (await client.post(f"/v1/matters/{mid}/reopen", headers=h)).status_code == 200
+    assert all(await editable())
+
+
 def test_paralegals_never_confirm_an_agents_action() -> None:
     """C21 for agents: a paralegal on the matter as a member still does not approve."""
     from types import SimpleNamespace

@@ -9,7 +9,7 @@ import "./admin.css";
 type Msg = { ok: boolean; text: string } | null;
 type ClosableMatter = Matter & { closed_at?: string | null };
 
-export function PeopleTab({ matterId, who }: { matterId: string; who: Identity }) {
+export function PeopleTab({ matterId, who, onMatterChanged }: { matterId: string; who: Identity; onMatterChanged?: () => void }) {
   const matter = useLoad<ClosableMatter>(() => api.matter(matterId), [matterId]);
   const people = useLoad(() => api.people(matterId), [matterId]);
   const users = useLoad(() => api.users(), []);
@@ -30,6 +30,8 @@ export function PeopleTab({ matterId, who }: { matterId: string; who: Identity }
       setMsg({ ok: true, text: done });
       people.reload();
       matter.reload();
+      // the header and the matters list show the title and "Closed" too
+      onMatterChanged?.();
     } catch (e) {
       setMsg({ ok: false, text: errorText(e) });
     }

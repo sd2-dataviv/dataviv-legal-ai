@@ -259,4 +259,6 @@
 .ct-share-form { display: flex; flex-direction: column; gap: 8px; }
 .ct-share-people { border: 1px solid var(--line, #d9dee7); border-radius: 6px; padding: 6px 10px; max-height: 180px; overflow-y: auto; }
 .ct-share-people .check { display: block; }
+/* the text inputs above stretch; a checkbox keeps its own size, next to its words */
+.ct-share-form input[type="checkbox"] { flex: none; min-width: 0; }
 .ct-s-pending { background: #eef1f6; color: #3c4758; }

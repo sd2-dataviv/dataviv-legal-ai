@@ -27,6 +27,8 @@ export function Workspace(props: {
   onDatesChanged: () => void;
   onInspect: (s: Selection) => void;
   onClearMatter: () => void;
+  /** The matter's details or status changed here, so lists showing it should reload. */
+  onMatterChanged?: () => void;
   selection: Selection;
   open?: OpenRequest | null;
 }) {
@@ -177,7 +179,16 @@ export function Workspace(props: {
         {active === "upload" && hasMatter && (
           <UploadTab matterId={props.matterId!} onDone={props.onDocsChanged} onInspect={props.onInspect} />
         )}
-        {active === "people" && hasMatter && <PeopleTab matterId={props.matterId!} who={props.who} />}
+        {active === "people" && hasMatter && (
+          <PeopleTab
+            matterId={props.matterId!}
+            who={props.who}
+            onMatterChanged={() => {
+              matter.reload();
+              props.onMatterChanged?.();
+            }}
+          />
+        )}
         {active === "search" && (
           <SearchTab
             matterId={hasMatter ? props.matterId : null}

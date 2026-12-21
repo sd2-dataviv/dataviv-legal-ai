@@ -26,6 +26,8 @@ from app.core.permissions import (
     EDIT_ROLES,
     MANAGER_ROLES,
     REGISTER_ADMIN,
+    closed_matter_ids,
+    matter_is_closed,
     matter_role,
     register_role,
     register_roles,
@@ -240,6 +242,7 @@ async def _contracts_out(
     }
     # Passages are replaced when a document is uploaded again: only link to those that still exist
     live = set((await db.scalars(select(Chunk.id).where(Chunk.id.in_(cited)))).all()) if cited else set()
+    closed = await closed_matter_ids(db, {c.matter_id for c, _, _, _ in rows})
     now = today()
     out = []
     for c, matter_title, document_title, client in rows:
@@ -290,7 +293,7 @@ async def _contracts_out(
                 confirmed_by=_person(c.confirmed_by, names),
                 confirmed_at=c.confirmed_at,
                 updated_at=c.updated_at,
-                can_edit=role in EDIT_ROLES,
+                can_edit=role in EDIT_ROLES and c.matter_id not in closed,
                 access=_access(role),
                 shared_until=share.expires_on if share else None,
                 can_open_document=file_ok and document_title is not None,
@@ -336,6 +339,7 @@ async def _deadlines_out(
         )
     ).all()
     names = await _names(db, {x for d, _, _, _ in rows for x in (d.assigned_to, d.confirmed_by, d.closed_by)})
+    closed = await closed_matter_ids(db, {d.matter_id for d, _, _, _ in rows})
     now = today()
     return [
         DeadlineOut(
@@ -367,7 +371,7 @@ async def _deadlines_out(
             confirmed_by=_person(d.confirmed_by, names),
             closed_by=_person(d.closed_by, names),
             closed_at=d.closed_at,
-            can_edit=roles.get(d.matter_id) in EDIT_ROLES,
+            can_edit=roles.get(d.matter_id) in EDIT_ROLES and d.matter_id not in closed,
         )
         for d, matter_title, document_title, contract_title in rows
     ]
@@ -1155,7 +1159,7 @@ async def scan_status(db: AsyncSession, p: Principal, matter_id: uuid.UUID) -> S
             for s, title in rows
             if s.note
         ],
-        can_edit=role in EDIT_ROLES,
+        can_edit=role in EDIT_ROLES and not await matter_is_closed(db, matter_id),
     )
 
 

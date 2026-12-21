@@ -5,6 +5,7 @@ membership query elsewhere: when OpenFGA replaces the internals, only this file 
 """
 
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -137,6 +138,16 @@ async def require_matter_manager(db: AsyncSession, principal: Principal, matter_
 
 async def matter_is_closed(db: AsyncSession, matter_id: uuid.UUID) -> bool:
     return await db.scalar(select(Matter.status).where(Matter.id == matter_id)) == "closed"
+
+
+async def closed_matter_ids(db: AsyncSession, matter_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of these matters are closed: their work is shown read only (can_edit false)."""
+    ids = set(matter_ids)
+    if not ids:
+        return set()
+    return set(
+        (await db.scalars(select(Matter.id).where(Matter.id.in_(ids), Matter.status == "closed"))).all()
+    )
 
 
 async def require_matter_open(db: AsyncSession, matter_id: uuid.UUID) -> None:
